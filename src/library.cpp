@@ -1693,6 +1693,8 @@ QVariantList Library::tokenizeQuery(const QString &text) const
             break;
         }
         case oql::Token::Predicate:
+            // An automatic tag (is:portrait) is a Predicate with nameKind Tag:
+            // kind stays "", value is its display name, id its tag id.
             m.insert(QStringLiteral("type"), QStringLiteral("pred"));
             m.insert(QStringLiteral("kind"), t.nameKind == oql::NameKind::Album ? QStringLiteral("album")
                                              : t.nameKind == oql::NameKind::SmartAlbum ? QStringLiteral("smart")

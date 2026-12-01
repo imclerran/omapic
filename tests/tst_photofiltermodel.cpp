@@ -432,18 +432,19 @@ void TestPhotoFilterModel::albumModeEvaluatesFullQueries()
 {
     // The gate is the OQL evaluator, so a smart album can use the whole language:
     // negation, categories (via the eval context), favorites and untagged.
-    const int beach = 1, people = 2, paris = 3, fav = 50, trip = 60;
+    const int beach = 1, people = 2, paris = 3, fav = 50, trip = 60, autoPhoto = 90;
     m_source->setPhotos({
         makePhoto(1, QStringLiteral("/p/a.jpg"), QStringLiteral("a.jpg"), {beach}),
         makePhoto(2, QStringLiteral("/p/b.jpg"), QStringLiteral("b.jpg"), {beach, people}),
         makePhoto(3, QStringLiteral("/p/c.jpg"), QStringLiteral("c.jpg"), {paris, fav}),
-        makePhoto(4, QStringLiteral("/p/d.jpg"), QStringLiteral("d.jpg"), {trip}),
+        makePhoto(4, QStringLiteral("/p/d.jpg"), QStringLiteral("d.jpg"), {trip, autoPhoto}),
         makePhoto(5, QStringLiteral("/p/e.jpg"), QStringLiteral("e.jpg"), {}),
     });
     oql::EvalContext ctx;
     ctx.favoritesTagId = fav;
     ctx.albumTagIds = {fav, trip};
     ctx.tagCategory = {{paris, 7}};
+    ctx.autoTagIds = {autoPhoto}; // automatic tags don't make a photo tagged either
     m_proxy->setEvalContext(ctx);
     m_proxy->setAlbumQueryResolver([&](int id) -> oql::Node {
         switch (id) {

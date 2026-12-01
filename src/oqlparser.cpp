@@ -400,10 +400,14 @@ private:
                 n = Node::favorite();
             else if (value == syntax::kUntaggedValue)
                 n = Node::untagged();
+            else if (const int autoId = m_vocab.resolveAuto(value); autoId >= 0)
+                n = Node::tag(autoId, m_vocab.name(NameKind::Tag, autoId));
             else {
                 QStringList sugg = quotedTagSuggestion(start);
                 sugg << syntax::kIsKey + QLatin1Char(':') + syntax::kFavValue
                      << syntax::kIsKey + QLatin1Char(':') + syntax::kUntaggedValue;
+                for (const QString &name : m_vocab.autoNames())
+                    sugg << syntax::kIsKey + QLatin1Char(':') + name;
                 const QString typed = m_text.mid(start, we - start);
                 return fail({start, we - start},
                             value.isEmpty()
@@ -536,6 +540,15 @@ QVector<Token> tokenize(const QString &text, const Vocabulary &vocab)
         }
         return -1;
     };
+    // An automatic tag reads as the is:<name> predicate it formats as, however
+    // it was written (is:portrait, a bare or a quoted name).
+    auto makeAutoPredicate = [&](Token &t, int id) {
+        t.kind = Token::Predicate;
+        t.name = syntax::kIsKey;
+        t.value = vocab.name(NameKind::Tag, id);
+        t.id = id;
+        t.nameKind = NameKind::Tag;
+    };
     auto push = [&](Token t) {
         if (negate && (t.kind == Token::Tag || t.kind == Token::Predicate || t.kind == Token::Open
                        || t.kind == Token::Unknown)) {
@@ -590,6 +603,8 @@ QVector<Token> tokenize(const QString &text, const Vocabulary &vocab)
             t.span = {pos, end - pos};
             t.id = id;
             t.name = t.kind == Token::Tag ? vocab.name(NameKind::Tag, id) : text.mid(pos, end - pos);
+            if (t.kind == Token::Tag && vocab.isAutoTag(id))
+                makeAutoPredicate(t, id);
             pos = end;
             push(t);
             continue;
@@ -606,6 +621,11 @@ QVector<Token> tokenize(const QString &text, const Vocabulary &vocab)
                 end = wordEnd(valueStart);
                 t.value = foldName(text.mid(valueStart, end - valueStart));
                 ok = t.value == syntax::kFavValue || t.value == syntax::kUntaggedValue;
+                const int autoId = ok ? -1 : vocab.resolveAuto(t.value);
+                if (autoId >= 0) {
+                    makeAutoPredicate(t, autoId);
+                    ok = true;
+                }
             } else {
                 const QVector<NameKind> kinds = spec.pred == syntax::Predicate::Album
                     ? QVector<NameKind>{NameKind::Album, NameKind::SmartAlbum}
@@ -642,7 +662,9 @@ QVector<Token> tokenize(const QString &text, const Vocabulary &vocab)
         }
         int end = 0;
         const int id = longest(NameKind::Tag, pos, end);
-        if (id >= 0) {
+        if (id >= 0 && vocab.isAutoTag(id)) {
+            makeAutoPredicate(t, id);
+        } else if (id >= 0) {
             t.kind = Token::Tag;
             t.id = id;
             t.name = vocab.name(NameKind::Tag, id);

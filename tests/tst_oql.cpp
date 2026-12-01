@@ -33,6 +33,10 @@ private slots:
     void parenAtTermStartAlwaysOpensGroup();
     void leadingDashIsAlwaysNot();
     void predicateIs();
+    void predicateIsAutoTags();
+    void bareNamePrefersUserTag();
+    void untaggedIgnoresAutoTags();
+    void tokenizeAutoTagsAsPredicates();
     void predicateAlbumAndCat();
     void aliasesResolveToCanonicalTag();
     void precedence();
@@ -59,7 +63,8 @@ private slots:
 private:
     // The base vocabulary: tricky tag names, aliases, albums, categories.
     MapVocabulary m_vocab;
-    // The same plus a tag literally named "dark forest".
+    // The same plus a tag literally named "dark forest" and a user tag named
+    // "portrait" (colliding with the automatic tag of that name).
     MapVocabulary m_vocabDF;
 
     static QString canon(const QString &text, const Vocabulary &v);
@@ -70,11 +75,12 @@ private:
 
 enum TagId {
     Dark = 1, Forest, DarkForest, Untitled, MinusTwenty, Dinner2019, Paris, IsIt, TShirt,
-    Beach, Sunset, Sunrise, StarWars, Cafe, Dinner, UntitledBare, X, Dark2
+    Beach, Sunset, Sunrise, StarWars, Cafe, Dinner, UntitledBare, X, Dark2, Portrait
 };
 constexpr int kAlbumTrip = 100, kAlbumDark = 101, kFavorites = 102;
 constexpr int kSmartBest = 200, kSmartTrip = 201;
 constexpr int kCatPlace = 300, kCatMood = 301;
+constexpr int kAutoPhoto = 400, kAutoVideo = 401, kAutoPortrait = 402, kAutoLandscape = 403, kAutoSquare = 404;
 
 void TestOql::initTestCase()
 {
@@ -97,8 +103,14 @@ void TestOql::initTestCase()
         v->addSmartAlbum(kSmartTrip, QStringLiteral("Trip")); // same name as the manual album
         v->addCategory(kCatPlace, QStringLiteral("Place"));
         v->addCategory(kCatMood, QStringLiteral("Mood (old)"));
+        v->addAutoTag(kAutoPhoto, QStringLiteral("photo"));
+        v->addAutoTag(kAutoVideo, QStringLiteral("video"));
+        v->addAutoTag(kAutoPortrait, QStringLiteral("portrait"));
+        v->addAutoTag(kAutoLandscape, QStringLiteral("landscape"));
+        v->addAutoTag(kAutoSquare, QStringLiteral("square"));
     }
     m_vocabDF.addTag(DarkForest, QStringLiteral("dark forest"));
+    m_vocabDF.addTag(Portrait, QStringLiteral("portrait"));
 }
 
 QString TestOql::canon(const QString &text, const Vocabulary &v)
@@ -258,7 +270,9 @@ void TestOql::predicateIs()
     QCOMPARE(r.error.span.start, 0);
     QCOMPARE(r.error.span.length, 5);
     QCOMPARE(r.error.suggestions,
-             QStringList({QStringLiteral("\"is:it\""), QStringLiteral("is:fav"), QStringLiteral("is:untagged")}));
+             QStringList({QStringLiteral("\"is:it\""), QStringLiteral("is:fav"), QStringLiteral("is:untagged"),
+                          QStringLiteral("is:photo"), QStringLiteral("is:video"), QStringLiteral("is:portrait"),
+                          QStringLiteral("is:landscape"), QStringLiteral("is:square")}));
     QCOMPARE(parsed(QStringLiteral("\"is:it\""), m_vocab), Node::tag(IsIt, QStringLiteral("is:it")));
     // A bare "is:" with nothing after it.
     r = parse(QStringLiteral("is: beach"), m_vocab);
@@ -267,6 +281,52 @@ void TestOql::predicateIs()
     // Other words ending in a colon are plain tags, not predicates.
     QCOMPARE(parsed(QStringLiteral("Star Wars: Episode IV"), m_vocab),
              Node::tag(StarWars, QStringLiteral("Star Wars: Episode IV")));
+}
+
+void TestOql::predicateIsAutoTags()
+{
+    QCOMPARE(parsed(QStringLiteral("is:portrait"), m_vocab), Node::tag(kAutoPortrait, QStringLiteral("portrait")));
+    QCOMPARE(parsed(QStringLiteral("IS:Video beach"), m_vocab),
+             Node::andOf({Node::tag(kAutoVideo, QStringLiteral("video")), Node::tag(Beach, QStringLiteral("beach"))}));
+    QCOMPARE(canon(QStringLiteral("is:square | is:fav"), m_vocab), QStringLiteral("is:square | is:fav"));
+    QCOMPARE(canon(QStringLiteral("landscape"), m_vocab), QStringLiteral("is:landscape")); // bare name, no user tag
+    const ParseResult r = parse(QStringLiteral("is:tall"), m_vocab);
+    QVERIFY(!r.ok());
+    QCOMPARE(r.error.suggestions, QStringList({QStringLiteral("is:fav"), QStringLiteral("is:untagged"), QStringLiteral("is:photo"),
+             QStringLiteral("is:video"), QStringLiteral("is:portrait"), QStringLiteral("is:landscape"), QStringLiteral("is:square")}));
+}
+
+void TestOql::bareNamePrefersUserTag()
+{
+    QCOMPARE(parsed(QStringLiteral("portrait"), m_vocabDF), Node::tag(Portrait, QStringLiteral("portrait")));
+    QCOMPARE(parsed(QStringLiteral("is:portrait"), m_vocabDF), Node::tag(kAutoPortrait, QStringLiteral("portrait")));
+    QCOMPARE(canon(QStringLiteral("portrait is:portrait"), m_vocabDF), QStringLiteral("portrait is:portrait"));
+    QCOMPARE(parsed(QStringLiteral("\"portrait\""), m_vocabDF), Node::tag(Portrait, QStringLiteral("portrait")));
+    QVERIFY(!m_vocabDF.names(NameKind::Tag).contains(QStringLiteral("landscape")));
+    QCOMPARE(m_vocabDF.autoNames().size(), 5);
+}
+
+void TestOql::untaggedIgnoresAutoTags()
+{
+    EvalContext ctx;
+    ctx.albumTagIds = {kFavorites};
+    ctx.autoTagIds = {kAutoPhoto, kAutoPortrait};
+    QVERIFY(matches(Node::untagged(), {kAutoPhoto, kAutoPortrait, kFavorites}, ctx));
+    QVERIFY(!matches(Node::untagged(), {kAutoPhoto, Beach}, ctx));
+}
+
+void TestOql::tokenizeAutoTagsAsPredicates()
+{
+    for (const QString &text : {QStringLiteral("is:portrait"), QStringLiteral("portrait"), QStringLiteral("\"portrait\"")}) {
+        const QVector<Token> toks = tokenize(text, m_vocab);
+        QCOMPARE(toks.size(), 1);
+        QCOMPARE(toks[0].kind, Token::Predicate);
+        QCOMPARE(toks[0].name, QStringLiteral("is"));
+        QCOMPARE(toks[0].value, QStringLiteral("portrait"));
+        QCOMPARE(toks[0].id, kAutoPortrait);
+        QCOMPARE(toks[0].nameKind, NameKind::Tag);
+    }
+    QCOMPARE(tokenize(QStringLiteral("portrait"), m_vocabDF)[0].kind, Token::Tag); // the user tag
 }
 
 void TestOql::predicateAlbumAndCat()
@@ -514,14 +574,15 @@ void TestOql::formatterWritesMissingAsLiteral()
 Node TestOql::randomTree(QRandomGenerator &rng, int depth, const Vocabulary &v) const
 {
     const int leafIds[] = {Dark, Forest, DarkForest, Untitled, MinusTwenty, Dinner2019, Paris, IsIt,
-                           TShirt, Beach, Sunset, Sunrise, StarWars, Cafe, Dinner, UntitledBare, X, Dark2};
+                           TShirt, Beach, Sunset, Sunrise, StarWars, Cafe, Dinner, UntitledBare, X, Dark2, Portrait};
     const int roll = depth <= 0 ? 0 : int(rng.bounded(10));
     if (roll < 5) {
-        switch (rng.bounded(8)) {
+        switch (rng.bounded(9)) {
         case 0: return Node::album(rng.bounded(2) ? kAlbumTrip : kAlbumDark);
         case 1: return Node::smartAlbum(kSmartBest);
         case 2: return Node::category(rng.bounded(2) ? kCatPlace : kCatMood);
         case 3: return rng.bounded(2) ? Node::favorite() : Node::untagged();
+        case 4: return Node::tag(kAutoPhoto + int(rng.bounded(5))); // an automatic tag: is:<name>
         default:
             for (;;) { // skip ids this vocabulary doesn't have ("dark forest" in the base one)
                 const int id = leafIds[rng.bounded(int(sizeof(leafIds) / sizeof(leafIds[0])))];
