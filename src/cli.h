@@ -23,6 +23,7 @@
 //                [--include-disabled] '<query>'
 //   omapic tags | albums | categories [--counts | --tsv | --json | --jsonl]
 //                [--all-copies] [--include-disabled]
+//   omapic predicates [is] [--tsv]
 //   omapic completion zsh|bash|fish
 //   omapic view [scope/sort flags] [--strict] [--fullscreen] '<query>'
 //   omapic slideshow [scope/sort flags] [--interval S] [--shuffle]
@@ -55,7 +56,7 @@
 // the app to upgrade it, or newer than this build).
 namespace cli {
 
-enum class Command { None, Query, Tags, Albums, Categories, View, Slideshow, Completion };
+enum class Command { None, Query, Tags, Albums, Categories, View, Slideshow, Completion, Predicates };
 // How a headless command prints. Plain is one path (query) or one name (tags,
 // albums, categories) per line; Count and Nul are query's, Counts (name, tab,
 // photo count) and Tsv (name, count, then the tag's category or the album's
@@ -74,6 +75,7 @@ struct Options {
     QString error;   // non-empty: a usage error (exit 2) with this message
     QString query;   // the joined query text
     QString shell;   // completion: zsh, bash or fish
+    QString predicateKey; // predicates: "is" lists that key's values; empty lists the keys
     QString library; // --library <path>; empty when not given
     Output output = Output::Plain;
     bool explain = false;

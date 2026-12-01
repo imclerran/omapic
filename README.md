@@ -128,6 +128,7 @@ omapic query -0 'cat:Place' | xargs -0 cp -t ~/places/
 omapic query --explain 'dark forest'               # how the query was read (exit 0 if it parses)
 omapic query --strict 'dark forest'                # error out instead of guessing at names
 omapic tags | albums | categories                  # names, one per line (for completion)
+omapic predicates is                               # the is: values (for completion)
 omapic tags --counts                               # name, tab, number of photos
 omapic albums --json                               # name, smart, count, query
 omapic view 'is:fav'                               # open the matches in the viewer
@@ -202,10 +203,15 @@ the app once to upgrade it.
 `omapic completion zsh|bash|fish` prints a completion script for the shell.
 It completes the subcommands, each one's options (and the values of `--sort`),
 and query words: tag names by default, album names after `album:`, category
-names after `cat:`, and the `is:` values — fetched from the library as you
-type, so `OMAPIC_LIBRARY` and a `--library` already on the line are honoured.
-zsh and fish show each tag's category and photo count next to it. Names with
-spaces or shell characters are inserted quoted. Install it once:
+names after `cat:`, and the `is:` values — all fetched from omapic as you type
+(`omapic tags --tsv`, `omapic predicates is --tsv`, …), so `OMAPIC_LIBRARY` and
+a `--library` already on the line are honoured and the vocabulary never goes
+stale. zsh and fish show each tag's category and photo count next to it. Names
+with spaces or shell characters are inserted quoted.
+
+The AUR package installs the scripts system-wide, so there is nothing to do
+there. Otherwise install one by hand, and regenerate it after an upgrade that
+adds a subcommand or option (the script is a snapshot of those):
 
 ```sh
 # zsh: a file named _omapic in a directory on $fpath, before compinit

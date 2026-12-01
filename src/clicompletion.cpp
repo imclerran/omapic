@@ -29,6 +29,7 @@ const Subcommand kSubcommands[] = {
     {Command::Tags, "tags", "List tag names"},
     {Command::Albums, "albums", "List album and smart album names"},
     {Command::Categories, "categories", "List tag category names"},
+    {Command::Predicates, "predicates", "List the query predicates (is: values)"},
     {Command::View, "view", "Open the matches in the viewer"},
     {Command::Slideshow, "slideshow", "Play the matches as a slideshow"},
     {Command::Completion, "completion", "Print a shell completion script"},
@@ -100,22 +101,36 @@ _omapic_names() {
   _describe -t $kind ${kind%s} entries
 }
 
+# The query predicates, fetched from omapic so an installed script never goes
+# stale: with no argument the keys (album:, cat:, is:); with `is` the is:
+# values, listed without the key since the caller has already consumed it.
+_omapic_predicates() {
+  local key=$1 name desc
+  local -a entries
+  while IFS=$'\t' read -r name desc; do
+    [[ -z $name ]] && continue
+    [[ -n $key ]] && name=${name#$key:}
+    entries+=( "${name//:/\\:}:$desc" )
+  done < <(omapic predicates $key --tsv 2>/dev/null)
+  if [[ -n $key ]]; then
+    _describe -t values "$key: value" entries
+  else
+    _describe -t predicates predicate entries -S ''
+  fi
+}
+
 # One word of a query: a tag (after an optional NOT '-'), or a predicate.
 _omapic_query_word() {
-  local -a predicates values
   if compset -P 'album:'; then
     _omapic_names albums
   elif compset -P 'cat:'; then
     _omapic_names categories
   elif compset -P 'is:'; then
-    values=( 'fav:in Favorites' 'untagged:has no tags' 'photo:is a photo' 'video:is a video'
-             'portrait:taller than wide' 'landscape:wider than tall' 'square:about as tall as wide' )
-    _describe -t values 'is: value' values
+    _omapic_predicates is
   else
     compset -P '-'
     _omapic_names tags
-    predicates=( 'is\::is:fav, is:untagged, is:photo, is:video, is:portrait, is:landscape, is:square' 'album\::in an album' 'cat\::has a tag in a category' )
-    _describe -t predicates predicate predicates -S ''
+    _omapic_predicates
   fi
 }
 
@@ -260,14 +275,25 @@ _omapic_names() {
   _omapic_add "${names[@]}"
 }
 
+# The query predicates, fetched from omapic so an installed script never goes
+# stale: with no argument the keys (album:, cat:, is:); with `is` the is: values.
+_omapic_predicates() {
+  local name rest
+  local -a names=()
+  while IFS=$'\t' read -r name rest; do
+    [[ -n $name ]] && names+=( "$name" )
+  done < <(omapic predicates $1 --tsv 2>/dev/null)
+  _omapic_add "${names[@]}"
+}
+
 # One word of a query: a tag (after an optional NOT '-'), or a predicate.
 _omapic_query_word() {
   case $cur in
     album:*) _omapic_names albums album: ;;
     cat:*) _omapic_names categories cat: ;;
-    is:*) _omapic_add is:fav is:untagged is:photo is:video is:portrait is:landscape is:square ;;
+    is:*) _omapic_predicates is ;;
     -*) _omapic_names tags - ;;
-    *) _omapic_names tags ''; _omapic_add album: cat: is: ;;
+    *) _omapic_names tags ''; _omapic_predicates ;;
   esac
 }
 
@@ -425,6 +451,17 @@ function __omapic_names --argument-names kind prefix
     end
 end
 
+# The query predicates, fetched from omapic so an installed script never goes
+# stale: with no argument the keys (album:, cat:, is:); with `is` the is:
+# values. Each line is the word, a tab, and its description.
+function __omapic_predicates
+    omapic predicates $argv --tsv 2>/dev/null | while read -l line
+        set -l f (string split \t -- $line)
+        test -n "$f[1]"; or continue
+        printf '%s\t%s\n' "$f[1]" "$f[2]"
+    end
+end
+
 # One word of a query: a tag (after an optional NOT '-'), or a predicate.
 function __omapic_query_words
     # The token as typed, minus any quote opened in it ("dinn, -"dark), so the
@@ -436,14 +473,12 @@ function __omapic_query_words
         case 'cat:*'
             __omapic_names categories cat:
         case 'is:*'
-            printf '%s\t%s\n' is:fav 'in Favorites' is:untagged 'has no tags' \
-                is:photo 'is a photo' is:video 'is a video' is:portrait 'taller than wide' \
-                is:landscape 'wider than tall' is:square 'about as tall as wide'
+            __omapic_predicates is
         case '-*'
             __omapic_names tags -
         case '*'
             __omapic_names tags
-            printf '%s\t%s\n' album: 'in an album' cat: 'has a tag in a category' is: 'is:fav, is:untagged, is:photo, is:video, is:portrait, is:landscape, is:square'
+            __omapic_predicates
     end
 end
 

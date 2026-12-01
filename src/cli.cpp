@@ -17,6 +17,7 @@
 
 #include <algorithm>
 
+#include "autotags.h"
 #include "database.h"
 #include "oql.h"
 #include "oqlsyntax.h"
@@ -37,6 +38,7 @@ const CommandName kCommands[] = {
     {"tags", Command::Tags},
     {"albums", Command::Albums},
     {"categories", Command::Categories},
+    {"predicates", Command::Predicates},
     {"view", Command::View},
     {"slideshow", Command::Slideshow},
     {"completion", Command::Completion},
@@ -44,10 +46,11 @@ const CommandName kCommands[] = {
 
 // Which commands an option belongs to.
 enum Scope : unsigned {
-    All = 0xff,
+    All = 0xffff,
     Query_ = 1u << int(Command::Query),
     View_ = 1u << int(Command::View),
     Slideshow_ = 1u << int(Command::Slideshow),
+    Predicates_ = 1u << int(Command::Predicates),
     WithQuery = Query_ | View_ | Slideshow_,
     Gui = View_ | Slideshow_,
     Names = (1u << int(Command::Tags)) | (1u << int(Command::Albums)) | (1u << int(Command::Categories)),
@@ -64,10 +67,12 @@ struct OptionSpec {
 };
 const OptionSpec kOptions[] = {
     {"help", 'h', false, All, "", "Show this help."},
-    {"library", 0, true, WithLibrary, "path", "The library to read (default: $OMAPIC_LIBRARY, else the gallery's)."},
+    // predicates reads no library but accepts --library, since the completion
+    // scripts pass the line's --library along with every list they fetch.
+    {"library", 0, true, WithLibrary | Predicates_, "path", "The library to read (default: $OMAPIC_LIBRARY, else the gallery's)."},
     {"count", 0, false, Query_, "", "Print only the number of matches."},
     {"counts", 0, false, Names, "", "Print each name, a tab, and its number of photos."},
-    {"tsv", 0, false, Names, "", "Tab-separated: name, photos, then a tag's category or an album's kind."},
+    {"tsv", 0, false, Names | Predicates_, "", "Tab-separated: name, photos, then a tag's category or an album's kind (predicates: name, description)."},
     {"json", 0, false, Query_ | Names, "", "Print an indented JSON array of objects."},
     {"jsonl", 0, false, Query_ | Names, "", "Print one compact JSON object per line."},
     {"0", '0', false, Query_, "", "Separate paths with NUL instead of newline (for xargs -0)."},
@@ -545,6 +550,60 @@ int runNameList(const Options &opts, Database &db, QTextStream &out)
     return rows.isEmpty() ? kExitNoMatches : kExitMatches;
 }
 
+// --- The predicates -----------------------------------------------------------
+
+// A predicate key or an is: value, with the one-line description the completion
+// scripts show beside it. The is: values are the closed set the parser accepts:
+// fav, untagged, then the automatic tags in their fixed order (see oqlparser).
+struct PredicateRow {
+    QString name;
+    QString help;
+};
+
+QVector<PredicateRow> isValueRows()
+{
+    QVector<PredicateRow> rows{
+        {oql::syntax::kIsKey + QLatin1Char(':') + oql::syntax::kFavValue, QStringLiteral("in Favorites")},
+        {oql::syntax::kIsKey + QLatin1Char(':') + oql::syntax::kUntaggedValue, QStringLiteral("has no tags")},
+    };
+    for (autotags::Kind k : autotags::all()) {
+        QString help;
+        switch (k) {
+        case autotags::Kind::Photo: help = QStringLiteral("is a photo"); break;
+        case autotags::Kind::Video: help = QStringLiteral("is a video"); break;
+        case autotags::Kind::Portrait: help = QStringLiteral("taller than wide"); break;
+        case autotags::Kind::Landscape: help = QStringLiteral("wider than tall"); break;
+        case autotags::Kind::Square: help = QStringLiteral("about as tall as wide"); break;
+        }
+        rows.append({oql::syntax::kIsKey + QLatin1Char(':') + autotags::displayName(k), help});
+    }
+    return rows;
+}
+
+QVector<PredicateRow> predicateKeyRows()
+{
+    QStringList isValues;
+    for (const PredicateRow &r : isValueRows())
+        isValues.append(r.name);
+    return {
+        {oql::syntax::kAlbumKey + QLatin1Char(':'), QStringLiteral("in an album")},
+        {oql::syntax::kCatKey + QLatin1Char(':'), QStringLiteral("has a tag in a category")},
+        {oql::syntax::kIsKey + QLatin1Char(':'), isValues.join(QStringLiteral(", "))},
+    };
+}
+
+int runPredicates(const Options &opts, QTextStream &out)
+{
+    const QVector<PredicateRow> rows = opts.predicateKey.isEmpty() ? predicateKeyRows() : isValueRows();
+    for (const PredicateRow &r : rows) {
+        out << r.name;
+        if (opts.output == Output::Tsv)
+            out << '\t' << r.help;
+        out << '\n';
+    }
+    return kExitMatches;
+}
+
 } // namespace
 
 // --- Dispatch and parsing -------------------------------------------------------
@@ -578,7 +637,7 @@ bool isSubcommand(const QString &arg)
 bool isHeadless(Command c)
 {
     return c == Command::Query || c == Command::Tags || c == Command::Albums || c == Command::Categories
-        || c == Command::Completion;
+        || c == Command::Predicates || c == Command::Completion;
 }
 
 Command commandFor(const QString &arg)
@@ -735,6 +794,14 @@ Options parse(const QStringList &args)
             o.shell = queryParts.first();
         return o;
     }
+    // `predicates` lists the keys, or with `is` that key's values.
+    if (o.command == Command::Predicates) {
+        if (queryParts.size() == 1 && queryParts.first() == oql::syntax::kIsKey)
+            o.predicateKey = queryParts.first();
+        else if (!queryParts.isEmpty())
+            o.error = QStringLiteral("predicates takes no argument, or is");
+        return o;
+    }
     // An unquoted query the shell split arrives as several arguments. Among
     // several, an argument that still contains whitespace was quoted in the shell
     // ("dark forest"), and the shell has already eaten those quotes — so quote
@@ -759,6 +826,7 @@ QString usage(Command command)
         ts << "Usage: omapic [files...]                    the gallery, or a viewer when given files\n"
               "       omapic query [options] '<query>'     list the photos matching an OQL query\n"
               "       omapic tags | albums | categories    list names, one per line\n"
+              "       omapic predicates [is]               list the query predicates (is: values)\n"
               "       omapic view [options] '<query>'      open the matches in the viewer\n"
               "       omapic slideshow [options] '<query>' play the matches as a slideshow\n"
               "       omapic completion zsh|bash|fish      print a shell completion script\n"
@@ -783,6 +851,8 @@ QString usage(Command command)
         ts << " '<query>'";
     else if (command == Command::Completion)
         ts << " zsh|bash|fish";
+    else if (command == Command::Predicates)
+        ts << " [is]";
     ts << "\n";
     switch (command) {
     case Command::Query:
@@ -798,6 +868,11 @@ QString usage(Command command)
                                             : "List every tag category name, one per line.\n")
            << "Counts (--counts, --json, --jsonl) use query's default scope: one copy per\n"
               "content, enabled folders, files on disk.\n";
+        break;
+    case Command::Predicates:
+        ts << "List the query predicate keys (album:, cat:, is:), or with `is` the values\n"
+              "is: takes, one per line; --tsv adds a description. The completion scripts\n"
+              "fetch these as you type, so they never go stale. No library is read.\n";
         break;
     case Command::View: ts << "Open the matching photos in the viewer.\n"; break;
     case Command::Slideshow:
@@ -889,6 +964,8 @@ int runHeadless(const Options &opts, QTextStream &out, QTextStream &err)
         out << completionScript(opts.shell);
         return kExitMatches;
     }
+    if (opts.command == Command::Predicates)
+        return runPredicates(opts, out);
     Database db;
     const int opened = openLibrary(db, opts, err);
     if (opened != kExitMatches)
