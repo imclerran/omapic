@@ -62,7 +62,7 @@ current tag selection (see [Advanced queries](#advanced-queries) below).
 | `is:fav` | in Favorites |
 | `is:untagged` | has no tags (album, Favorites and automatic tags don't count) |
 | `is:photo`, `is:video` | automatic tag: a still image, or a video |
-| `is:portrait`, `is:landscape`, `is:square` | automatic tag: by display size (EXIF rotation applied) |
+| `is:portrait`, `is:landscape`, `is:square` | automatic tag: by display size, with photo EXIF and video rotation applied; `square` is within 3% of 1:1 |
 | `album:<name>` | in an album or a smart album, by name |
 | `cat:<name>` | has any tag in that category; `-cat:<name>` means none |
 

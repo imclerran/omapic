@@ -30,6 +30,7 @@ private slots:
     void cleanup();
 
     void matchAllRequiresEveryTag();
+    void matchAllCombinesAutoAndUserTags();
     void matchAnyAcceptsOneTag();
     void searchMatchesNameAndTagFolded();
     void searchMatchesTagAliases();
@@ -132,6 +133,34 @@ void TestPhotoFilterModel::matchAllRequiresEveryTag()
 
     m_proxy->setMatchAll(true);
     m_proxy->setSelectedTagIds({dog, park});
+    QCOMPARE(m_proxy->count(), 1);
+    QCOMPARE(proxyIds(), QList<int>{11}); // only the photo carrying both
+}
+
+void TestPhotoFilterModel::matchAllCombinesAutoAndUserTags()
+{
+    // An automatic tag is a real tag id on the photo, so it combines with a user
+    // tag under match-all like any other: only the portrait dog passes.
+    const int dog = 1, portrait = 90, landscape = 91;
+    auto withAuto = [](Photo p, const QString &autoName) {
+        p.autoTagNames = {QStringLiteral("photo"), autoName};
+        return p;
+    };
+    QVector<Photo> photos{
+        withAuto(makePhoto(10, QStringLiteral("/p/a.jpg"), QStringLiteral("a.jpg"), {dog, landscape},
+                           {QStringLiteral("dog")}), QStringLiteral("landscape")),
+        withAuto(makePhoto(11, QStringLiteral("/p/b.jpg"), QStringLiteral("b.jpg"), {dog, portrait},
+                           {QStringLiteral("dog")}), QStringLiteral("portrait")),
+        withAuto(makePhoto(12, QStringLiteral("/p/c.jpg"), QStringLiteral("c.jpg"), {portrait}),
+                 QStringLiteral("portrait")),
+    };
+    m_source->setPhotos(photos);
+    oql::EvalContext ctx;
+    ctx.autoTagIds = {portrait, landscape};
+    m_proxy->setEvalContext(ctx);
+
+    m_proxy->setMatchAll(true);
+    m_proxy->setSelectedTagIds({portrait, dog});
     QCOMPARE(m_proxy->count(), 1);
     QCOMPARE(proxyIds(), QList<int>{11}); // only the photo carrying both
 }

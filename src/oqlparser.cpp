@@ -409,10 +409,16 @@ private:
                 for (const QString &name : m_vocab.autoNames())
                     sugg << syntax::kIsKey + QLatin1Char(':') + name;
                 const QString typed = m_text.mid(start, we - start);
+                if (!value.isEmpty())
+                    return fail({start, we - start},
+                                QStringLiteral("Unknown is: value %1").arg(quoted(typed)), sugg);
+                // "fav, untagged, photo, ... or square": every value is: accepts.
+                QStringList values{syntax::kFavValue, syntax::kUntaggedValue};
+                values << m_vocab.autoNames();
+                const QString last = values.takeLast();
                 return fail({start, we - start},
-                            value.isEmpty()
-                                ? QStringLiteral("Expected fav or untagged after \"is:\"")
-                                : QStringLiteral("Unknown is: value %1").arg(quoted(typed)),
+                            QStringLiteral("Expected %1 or %2 after \"is:\"")
+                                .arg(values.join(QStringLiteral(", ")), last),
                             sugg);
             }
             m_pos = we;

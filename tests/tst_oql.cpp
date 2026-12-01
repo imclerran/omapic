@@ -277,6 +277,12 @@ void TestOql::predicateIs()
     // A bare "is:" with nothing after it.
     r = parse(QStringLiteral("is: beach"), m_vocab);
     QVERIFY(!r.ok());
+    QCOMPARE(r.error.message,
+             QStringLiteral("Expected fav, untagged, photo, video, portrait, landscape or square after \"is:\""));
+    // Without automatic tags in the vocabulary, only the two built-in values.
+    const MapVocabulary plain;
+    r = parse(QStringLiteral("is:"), plain);
+    QVERIFY(!r.ok());
     QCOMPARE(r.error.message, QStringLiteral("Expected fav or untagged after \"is:\""));
     // Other words ending in a colon are plain tags, not predicates.
     QCOMPARE(parsed(QStringLiteral("Star Wars: Episode IV"), m_vocab),
