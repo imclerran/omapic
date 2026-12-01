@@ -19,6 +19,7 @@ add_library(omapic-core STATIC
     src/database.h src/database.cpp
     src/oql.h src/oqlsyntax.h src/oql.cpp src/oqlparser.cpp
     src/photosort.h src/photosort.cpp
+    src/autotags.h src/autotags.cpp
 )
 target_include_directories(omapic-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(omapic-core PUBLIC Qt6::Core Qt6::Sql)
