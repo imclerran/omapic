@@ -349,6 +349,11 @@ Item {
     readonly property var predicateRows: [
         { kind: "predicate", name: "is:fav", detail: qsTr("in Favorites") },
         { kind: "predicate", name: "is:untagged", detail: qsTr("has no tags") },
+        { kind: "predicate", name: "is:photo", detail: qsTr("a photo") },
+        { kind: "predicate", name: "is:video", detail: qsTr("a video") },
+        { kind: "predicate", name: "is:portrait", detail: qsTr("taller than wide") },
+        { kind: "predicate", name: "is:landscape", detail: qsTr("wider than tall") },
+        { kind: "predicate", name: "is:square", detail: qsTr("about 1:1") },
         { kind: "predicate", name: "album:", detail: qsTr("in an album…") },
         { kind: "predicate", name: "cat:", detail: qsTr("has a tag of a category…") },
     ]

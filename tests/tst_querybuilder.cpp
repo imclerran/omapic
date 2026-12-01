@@ -43,6 +43,11 @@ public:
         m_vocab.addAlbum(10, QStringLiteral("Trip"));
         m_vocab.addSmartAlbum(20, QStringLiteral("Best"));
         m_vocab.addCategory(30, QStringLiteral("Place"));
+        m_vocab.addAutoTag(40, QStringLiteral("photo"));
+        m_vocab.addAutoTag(41, QStringLiteral("video"));
+        m_vocab.addAutoTag(42, QStringLiteral("portrait"));
+        m_vocab.addAutoTag(43, QStringLiteral("landscape"));
+        m_vocab.addAutoTag(44, QStringLiteral("square"));
         m_photos = {{1}, {1, 2, 11}, {1, 3}, {2}, {3, 10}, {}};
         m_ctx.favoritesTagId = 11;
         m_ctx.albumTagIds = {10, 11};
@@ -130,6 +135,7 @@ private slots:
     void badTokensAndErrors();
     void rawTextToggle();
     void enterOnUnresolvedTextOffersSplit();
+    void autoTagRowsAndSerialization();
 
 private:
     QVariantList tokens() const { return m_builder->property("tokens").toList(); }
@@ -482,6 +488,28 @@ void TestQueryBuilder::enterOnUnresolvedTextOffersSplit()
     key(Qt::Key_Return);
     QCOMPARE(tokens().size(), 3);
     QCOMPARE(tokenName(2), QStringLiteral("sunset"));
+}
+
+void TestQueryBuilder::autoTagRowsAndSerialization()
+{
+    load(QString());
+    // Typing a prefix offers the is:portrait predicate row; Down highlights it
+    // (only an exact match is pre-highlighted), Tab picks it, and the chip
+    // serializes as is:portrait (never as a quoted name).
+    type(QStringLiteral("is:po"));
+    key(Qt::Key_Down);
+    key(Qt::Key_Tab);
+    QCOMPARE(tokens().size(), 1);
+    QCOMPARE(tokenType(0), QStringLiteral("pred"));
+    QCOMPARE(tokens().at(0).toMap().value(QStringLiteral("value")).toString(), QStringLiteral("portrait"));
+    QCOMPARE(text(), QStringLiteral("is:portrait"));
+    QVERIFY(valid());
+    // A loaded bare automatic name becomes a pred chip too, and the saved text is canonical.
+    load(QStringLiteral("landscape beach"));
+    QCOMPARE(tokens().size(), 2);
+    QCOMPARE(tokenType(0), QStringLiteral("pred"));
+    QCOMPARE(tokenType(1), QStringLiteral("tag"));
+    QCOMPARE(text(), QStringLiteral("is:landscape beach"));
 }
 
 QTEST_MAIN(TestQueryBuilder)

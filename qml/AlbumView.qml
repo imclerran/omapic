@@ -257,6 +257,7 @@ Item {
                         filePath: cell.photo ? cell.photo.filePath : ""
                         isVideo: cell.photo ? (cell.photo.isVideo === true) : false
                         tagCount: cell.photo ? cell.photo.tagCount : 0
+                        orientation: cell.photo ? (cell.photo.orientation || "") : ""
                         favorite: cell.photo ? (cell.photo.favorite === true) : false
                         selected: cell.photo ? (av.selectedIds.indexOf(cell.photo.id) !== -1) : false
                         onClicked: (modifiers) => { if (cell.photo) av.cellClicked(cell.index, modifiers) }

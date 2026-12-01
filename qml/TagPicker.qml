@@ -61,17 +61,90 @@ ColumnLayout {
         return pal[slot % pal.length]
     }
 
-    function matchCount(q) {
+    function nameMatches(name, foldedQuery) {
+        return foldedQuery === "" || TextMatch.fold(name).indexOf(foldedQuery) !== -1
+               || root.aliasMatches(name, foldedQuery)
+    }
+
+    // How many chips of one kind (automatic or the user's own) match the search
+    // text (all of them when empty).
+    function chipCount(q, automatic) {
         const s = TextMatch.fold(q.trim())
-        if (s === "")
-            return rep.count
         let c = 0
         for (let i = 0; i < rep.count; ++i) {
             const it = rep.itemAt(i)
-            if (it && (TextMatch.fold(it.name).indexOf(s) !== -1 || root.aliasMatches(it.name, s)))
+            if (it && it.automatic === automatic && root.nameMatches(it.name, s))
                 ++c
         }
         return c
+    }
+
+    // One chip per TagModel row; each section's Repeater shows only its own kind.
+    component TagChip: Rectangle {
+        id: chip
+        required property int index
+        required property string name
+        required property int count
+        required property int colorSlot
+        required property string categoryName
+        required property bool automatic
+        // The tag id for this row. The model's "id" role can't be read as
+        // model.id (`id` is reserved in QML), so it comes via idAt(index) —
+        // chips are hidden, not removed, so the delegate index maps straight
+        // to the model row.
+        property int tagId: root.tagModel ? root.tagModel.idAt(index) : -1
+
+        // Which group this chip's Repeater shows.
+        property bool showAutomatic: false
+
+        // Re-evaluates whenever the owner's selection array changes.
+        readonly property bool chosen: root.selectedIds.indexOf(chip.tagId) !== -1
+
+        visible: chip.automatic === chip.showAutomatic
+                 && root.nameMatches(chip.name, TextMatch.fold(searchField.text.trim()))
+
+        // Automatic tags are uncategorized, so they get the neutral grey
+        // treatment (and a grey fill when chosen) plus a leading icon.
+        readonly property bool categorized: !chip.automatic && chip.colorSlot >= 0
+        readonly property color tint: root.categoryColor(chip.colorSlot)
+        readonly property color selFill: chip.categorized ? chip.tint : sys.mid
+        readonly property color labelColor: chip.chosen ? omarchyTheme.textOn(chip.selFill) : palette.text
+
+        implicitHeight: 26
+        implicitWidth: chipRow.implicitWidth + 18
+        radius: height / 2
+        color: chip.chosen ? chip.selFill
+             : chip.categorized ? Qt.alpha(chip.tint, 0.18)
+             : sys.alternateBase
+        border.width: 1
+        border.color: chip.categorized ? chip.tint : sys.mid
+
+        RowLayout {
+            id: chipRow
+            anchors.centerIn: parent
+            spacing: 4
+
+            AutoTagIcon {
+                visible: chip.automatic
+                name: chip.name
+                color: chip.labelColor
+            }
+            Label {
+                text: chip.name + "  " + chip.count
+                font.pixelSize: 12
+                color: chip.labelColor
+            }
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.toggleId(chip.tagId)
+            ToolTip.visible: containsMouse && chip.categorized
+            ToolTip.delay: 500
+            ToolTip.text: chip.categoryName
+        }
     }
 
     SystemPalette { id: sys }
@@ -95,67 +168,67 @@ ColumnLayout {
             clip: true
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
-            Flow {
+            ColumnLayout {
                 width: scroll.availableWidth
-                padding: 4
-                spacing: 4
+                spacing: 6
 
-                Repeater {
-                    id: rep
-                    model: root.tagModel
+                Label {
+                    Layout.leftMargin: 4
+                    Layout.topMargin: 4
+                    visible: root.chipCount(searchField.text, true) > 0
+                    text: qsTr("Automatic")
+                    font.pixelSize: 11
+                    color: palette.placeholderText
+                }
 
-                    delegate: Rectangle {
-                        id: chip
-                        required property int index
-                        required property string name
-                        required property int count
-                        required property int colorSlot
-                        required property string categoryName
-                        // The tag id for this row. The model's "id" role can't be
-                        // read as model.id (`id` is reserved in QML), so it comes
-                        // via idAt(index) — chips are hidden, not removed, so the
-                        // delegate index maps straight to the model row.
-                        property int tagId: root.tagModel ? root.tagModel.idAt(index) : -1
+                Flow {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 4
+                    Layout.rightMargin: 4
+                    spacing: 4
 
-                        // Re-evaluates whenever the owner's selection array changes.
-                        readonly property bool chosen: root.selectedIds.indexOf(chip.tagId) !== -1
+                    Repeater {
+                        model: root.tagModel
+                        delegate: TagChip { showAutomatic: true }
+                    }
+                }
 
-                        visible: {
-                            const q = TextMatch.fold(searchField.text.trim())
-                            return q === "" || TextMatch.fold(chip.name).indexOf(q) !== -1
-                                   || root.aliasMatches(chip.name, q)
-                        }
+                Label {
+                    Layout.leftMargin: 4
+                    visible: root.chipCount(searchField.text, true) > 0
+                             && (root.chipCount(searchField.text, false) > 0 || noUserTags.visible)
+                    text: qsTr("Your tags")
+                    font.pixelSize: 11
+                    color: palette.placeholderText
+                }
 
-                        readonly property bool categorized: chip.colorSlot >= 0
-                        readonly property color tint: root.categoryColor(chip.colorSlot)
-                        readonly property color selFill: chip.categorized ? chip.tint : sys.mid
+                // The "no tags yet" hint, kept clear of the automatic chips by
+                // living where the user's chips would be.
+                Label {
+                    id: noUserTags
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 4
+                    Layout.rightMargin: 4
+                    visible: searchField.text.trim() === ""
+                             && root.chipCount("", true) > 0
+                             && root.chipCount("", false) === 0
+                    wrapMode: Text.WordWrap
+                    text: qsTr("No tags yet.")
+                    font.pixelSize: 12
+                    color: palette.placeholderText
+                }
 
-                        implicitHeight: 26
-                        implicitWidth: chipLabel.implicitWidth + 18
-                        radius: height / 2
-                        color: chip.chosen ? chip.selFill
-                             : chip.categorized ? Qt.alpha(chip.tint, 0.18)
-                             : sys.alternateBase
-                        border.width: 1
-                        border.color: chip.categorized ? chip.tint : sys.mid
+                Flow {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 4
+                    Layout.rightMargin: 4
+                    Layout.bottomMargin: 4
+                    spacing: 4
 
-                        Label {
-                            id: chipLabel
-                            anchors.centerIn: parent
-                            text: chip.name + "  " + chip.count
-                            font.pixelSize: 12
-                            color: chip.chosen ? omarchyTheme.textOn(chip.selFill) : palette.text
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.toggleId(chip.tagId)
-                            ToolTip.visible: containsMouse && chip.categorized
-                            ToolTip.delay: 500
-                            ToolTip.text: chip.categoryName
-                        }
+                    Repeater {
+                        id: rep
+                        model: root.tagModel
+                        delegate: TagChip { showAutomatic: false }
                     }
                 }
             }
@@ -164,7 +237,8 @@ ColumnLayout {
         Label {
             anchors.centerIn: parent
             width: parent.width - 24
-            visible: rep.count === 0 || root.matchCount(searchField.text) === 0
+            visible: rep.count === 0
+                     || root.chipCount(searchField.text, true) + root.chipCount(searchField.text, false) === 0
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
             text: rep.count === 0

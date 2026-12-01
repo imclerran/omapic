@@ -344,6 +344,7 @@ Item {
                         filePath: hasPhoto ? photo.filePath : ""
                         isVideo: hasPhoto ? (photo.isVideo === true) : false
                         tagCount: hasPhoto ? photo.tagCount : 0
+                        orientation: hasPhoto ? (photo.orientation || "") : ""
                         favorite: hasPhoto ? (photo.favorite === true) : false
                         selected: hasPhoto ? (tv.selectedIds.indexOf(photo.id) !== -1) : false
 

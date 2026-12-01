@@ -18,6 +18,9 @@ Item {
     property string filePath: ""
     property bool isVideo: false
     property int tagCount: 0
+    // The automatic orientation tag ("portrait", "landscape", "square"), or ""
+    // when the size is unknown.
+    property string orientation: ""
     property bool favorite: false
 
     signal clicked(int modifiers)
@@ -120,9 +123,9 @@ Item {
             }
         }
 
-        // Tag-count badge.
+        // Badge: the orientation icon and the (user) tag count, "▯ | 🏷 3".
         Rectangle {
-            visible: root.tagCount > 0
+            visible: root.orientation !== "" || root.tagCount > 0
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             anchors.margins: 8
@@ -131,12 +134,32 @@ Item {
             radius: height / 2
             color: Qt.rgba(0, 0, 0, 0.65)
 
-            Label {
+            Row {
                 id: badge
                 anchors.centerIn: parent
-                text: "🏷 " + root.tagCount
-                color: "white"
-                font.pixelSize: 12
+                spacing: 5
+
+                AutoTagIcon {
+                    id: orientationIcon
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: root.orientation
+                    color: "white"
+                    visible: root.orientation !== ""
+                }
+                Label {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "|"
+                    visible: orientationIcon.visible && root.tagCount > 0
+                    color: Qt.rgba(1, 1, 1, 0.5)
+                    font.pixelSize: 12
+                }
+                Label {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "🏷 " + root.tagCount
+                    visible: root.tagCount > 0
+                    color: "white"
+                    font.pixelSize: 12
+                }
             }
         }
     }

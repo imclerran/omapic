@@ -140,12 +140,14 @@ Rectangle {
         property string name: ""
         property int colorSlot: -1
         property string categoryName: ""
+        // An app-assigned tag: read-only, so grey with a leading icon and no tint.
+        property bool automatic: false
         property alias content: chipRow.data
-        readonly property bool categorized: colorSlot >= 0
+        readonly property bool categorized: !automatic && colorSlot >= 0
         readonly property color tint: root.categoryColor(colorSlot)
         radius: height / 2
         height: 24
-        width: chipRow.implicitWidth + 12
+        width: outerRow.implicitWidth + (automatic ? 16 : 12)
         // Categorized tags carry their category's color; uncategorized ones keep a
         // neutral grey border, matching the filter sidebar and the tag-info popover.
         color: categorized ? Qt.alpha(tint, 0.18) : sys.alternateBase
@@ -155,9 +157,18 @@ Rectangle {
         ToolTip.delay: 500
         ToolTip.text: chip.categoryName
         RowLayout {
-            id: chipRow
+            id: outerRow
             anchors.centerIn: parent
-            spacing: 2
+            spacing: 4
+            AutoTagIcon {
+                visible: chip.automatic
+                name: chip.name
+                color: sys.text
+            }
+            RowLayout {
+                id: chipRow
+                spacing: 2
+            }
         }
     }
 
@@ -224,12 +235,14 @@ Rectangle {
                             name: modelData.name
                             colorSlot: modelData.colorSlot
                             categoryName: modelData.categoryName || ""
+                            automatic: modelData.automatic === true
                             content: [
                                 // Explicit foreground: these labels are reparented
                                 // in via `content`, so they don't inherit the dark
                                 // theme's text color the way an inline label would.
                                 Label { text: modelData.name; font.pixelSize: 12; color: sys.text },
                                 ToolButton {
+                                    visible: modelData.automatic !== true
                                     text: "✕"
                                     font.pixelSize: 11
                                     implicitWidth: 18
