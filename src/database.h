@@ -136,7 +136,7 @@ public:
     // The reserved ids, resolved/created in open(); -1 before open.
     int autoCategoryId() const { return m_autoCategoryId; }
     int autoTagId(autotags::Kind kind) const { return m_autoTagIds[int(kind)]; }
-    QSet<int> autoTagIds() const;
+    const QSet<int> &autoTagIds() const { return m_autoTagIdSet; }
     bool isAutoTag(int tagId) const;
     // Store the display size and replace the photo's automatic tags to match
     // (media type from isVideoPath(path), orientation from w/h). 0,0 = unreadable.
@@ -406,6 +406,7 @@ private:
     void ensureAlbumsCategory();
     void ensureFavoritesAlbum();
     void ensureAutoTags();
+    void rebuildAutoTagIdSet();
     // The read-only counterpart: look the two ids up without creating anything.
     void resolveReservedIds();
 
@@ -479,5 +480,6 @@ private:
     int m_favoritesTagId = -1;  // reserved "Favorites" album tag (system = 1)
     int m_autoCategoryId = -1;  // reserved "Automatic" category (system = 1, stored "_system:Automatic")
     int m_autoTagIds[5] = {-1, -1, -1, -1, -1}; // indexed by autotags::Kind
+    QSet<int> m_autoTagIdSet; // the valid m_autoTagIds, for cheap isAutoTag() in bulk paths
     bool m_schemaTooNew = false; // set by open() when the library is from a newer build
 };

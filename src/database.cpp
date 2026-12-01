@@ -779,6 +779,7 @@ void Database::resolveReservedIds()
         if (t.next())
             m_autoTagIds[int(kind)] = t.value(0).toInt();
     }
+    rebuildAutoTagIdSet();
 }
 
 void Database::ensureAutoTags()
@@ -821,41 +822,44 @@ void Database::ensureAutoTags()
         if (id.next())
             m_autoTagIds[int(kind)] = id.value(0).toInt();
     }
+    rebuildAutoTagIdSet();
 }
 
-QSet<int> Database::autoTagIds() const
+void Database::rebuildAutoTagIdSet()
 {
-    QSet<int> out;
+    m_autoTagIdSet.clear();
     for (int id : m_autoTagIds)
         if (id >= 0)
-            out.insert(id);
-    return out;
+            m_autoTagIdSet.insert(id);
 }
 
 bool Database::isAutoTag(int tagId) const
 {
-    return tagId >= 0 && autoTagIds().contains(tagId);
+    return tagId >= 0 && m_autoTagIdSet.contains(tagId);
 }
 
 void Database::setPhotoDimensions(int photoId, int width, int height)
 {
+    // Replace (not add to) the automatic tags: an edited file can change orientation.
+    // Tags first, size last: an interruption in between leaves an unsized row's
+    // width NULL, so the open-time backfill revisits it rather than skipping a
+    // sized row that never got its tags.
+    const QString path = photoPath(photoId);
+    if (!path.isEmpty()) {
+        for (int tagId : m_autoTagIdSet)
+            unlinkPhotoTag(photoId, tagId);
+        for (autotags::Kind kind : autotags::classify(isVideoPath(path), width, height)) {
+            const int tagId = autoTagId(kind);
+            if (tagId >= 0)
+                linkPhotoTag(photoId, tagId);
+        }
+    }
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("UPDATE photos SET width = ?, height = ? WHERE id = ?"));
     q.addBindValue(width);
     q.addBindValue(height);
     q.addBindValue(photoId);
     q.exec();
-    const QString path = photoPath(photoId);
-    if (path.isEmpty())
-        return;
-    // Replace (not add to) the automatic tags: an edited file can change orientation.
-    for (int tagId : autoTagIds())
-        unlinkPhotoTag(photoId, tagId);
-    for (autotags::Kind kind : autotags::classify(isVideoPath(path), width, height)) {
-        const int tagId = autoTagId(kind);
-        if (tagId >= 0)
-            linkPhotoTag(photoId, tagId);
-    }
 }
 
 QVector<QPair<int, QString>> Database::photosMissingDimensions()
@@ -1463,8 +1467,8 @@ QVector<Photo> Database::loadPhotos(bool activeOnly)
     }
 
     // The automatic tags are system tags too, but they surface by display name
-    // in autoTagNames. Resolved once: isAutoTag() would rebuild the set per row.
-    const QSet<int> autoIds = autoTagIds();
+    // in autoTagNames.
+    const QSet<int> &autoIds = m_autoTagIdSet;
 
     // Distribute tags onto photos. Aggregate into one row per photo — each tag
     // packed as "id<RS>name" joined by <US> — so a ~10k-row result crosses the Qt
@@ -2410,7 +2414,8 @@ QVector<AliasInfo> Database::loadAliases(bool activeOnly)
 bool Database::createAlias(const QString &rawName, int tagId)
 {
     const QString name = sanitizeName(rawName).trimmed();
-    if (name.isEmpty() || tagId < 0 || isAutoTag(tagId))
+    // Neither an automatic target nor a name in their reserved "_auto:" namespace.
+    if (name.isEmpty() || tagId < 0 || isAutoTag(tagId) || isReservedAutoName(name))
         return false;
     // Can't alias a tag to its own name, and alias names are unique among aliases.
     if (name.compare(tagName(tagId), Qt::CaseInsensitive) == 0)

@@ -2027,6 +2027,7 @@ void TestDatabase::autoTagsRefuseMutation()
     m_db->setTagCategory(beach, m_db->autoCategoryId());               // a user tag can't join the category
     QCOMPARE(m_db->tagCategoryId(beach), -1);
     QVERIFY(!m_db->createAlias(QStringLiteral("tall"), portrait));
+    QVERIFY(!m_db->createAlias(QStringLiteral("_auto:tall"), beach));     // nor an alias in the reserved prefix
     m_db->addImplication(beach, portrait); m_db->addImplication(portrait, beach);
     QVERIFY(m_db->implications().isEmpty());
     // A typed name never reaches an _auto: row; "portrait" is a fresh user tag.

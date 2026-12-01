@@ -95,15 +95,24 @@ void LibraryWorker::runMigration()
     if (dimsTotal > 0) {
         emit progress(tr("Preparing library…"), 0, dimsTotal);
         const int dimsStep = qMax(1, dimsTotal / 100);
+        // Each row is several writes (tag relinks, then the size); batch them so
+        // a large legacy library isn't one fsync per statement.
+        constexpr int kDimsBatch = 200;
         int done = 0;
+        m_db.beginTransaction();
         for (const auto &pr : dimsTodo) {
             const QSize sz = readDisplaySize(pr.second, isVideoPath(pr.second));
             m_db.setPhotoDimensions(pr.first, sz.isValid() ? sz.width() : 0,
                                     sz.isValid() ? sz.height() : 0);
             ++done;
+            if (done % kDimsBatch == 0) {
+                m_db.commitTransaction();
+                m_db.beginTransaction();
+            }
             if (done % dimsStep == 0 || done == dimsTotal)
                 emit progress(tr("Preparing library…"), done, dimsTotal);
         }
+        m_db.commitTransaction();
     }
 
     // Only the hash, capture-time and dimension backfills touch what the gallery
