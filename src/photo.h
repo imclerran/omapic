@@ -166,6 +166,8 @@ struct PhotoRowSnapshot {
     qint64 takenAt = 0;
     qint64 mtime = 0;
     qint64 size = 0;
+    int width = -1;  // display size; -1 = column NULL (not yet read)
+    int height = -1;
 };
 
 // One photo carrying a tag, as a candidate for that tag's sample thumbnails

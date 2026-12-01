@@ -6,6 +6,7 @@
 
 #include <QList>
 #include <QPair>
+#include <QSet>
 #include <QSqlDatabase>
 #include <QString>
 #include <QStringList>
@@ -13,6 +14,7 @@
 
 #include <functional>
 
+#include "autotags.h"
 #include "oql.h"
 #include "photo.h"
 
@@ -129,6 +131,19 @@ public:
     // always listed first and can't be renamed or deleted.
     int albumCategoryId() const { return m_albumCategoryId; }
     int favoritesTagId() const { return m_favoritesTagId; }
+
+    // --- Automatic tags (reserved hidden "_system:Automatic" category) ---
+    // The reserved ids, resolved/created in open(); -1 before open.
+    int autoCategoryId() const { return m_autoCategoryId; }
+    int autoTagId(autotags::Kind kind) const { return m_autoTagIds[int(kind)]; }
+    QSet<int> autoTagIds() const;
+    bool isAutoTag(int tagId) const;
+    // Store the display size and replace the photo's automatic tags to match
+    // (media type from isVideoPath(path), orientation from w/h). 0,0 = unreadable.
+    // Writes photo_tags only, never content_tags.
+    void setPhotoDimensions(int photoId, int width, int height);
+    QVector<QPair<int, QString>> photosMissingDimensions();        // (id, path), width IS NULL
+    QVector<QPair<int, QString>> photosWithUnreadableDimensions(); // (id, path), width = 0
     // Album tags as {id, name, favorite}, Favorites first then by name. Metadata
     // only — per-album counts/covers are computed from the active photo set in
     // Library, so they honor the current tag filter (exactly like folders).
@@ -385,6 +400,7 @@ private:
     // regardless of schema version, since the ids are per-instance in-memory.
     void ensureAlbumsCategory();
     void ensureFavoritesAlbum();
+    void ensureAutoTags();
     // The read-only counterpart: look the two ids up without creating anything.
     void resolveReservedIds();
 
@@ -416,6 +432,7 @@ private:
     void migrate_14_to_15(); // tag_aliases table (additive)
     void migrate_15_to_16(); // strip '"' / collapse whitespace in names (non-additive)
     void migrate_16_to_17(); // smart_albums.query: JSON OQL tree replaces match_all (non-additive)
+    void migrate_17_to_18(); // photos.width/height (additive)
     // True when migrate_16_to_17 has rows to convert. Gates its backup.
     bool smartAlbumsNeedConversion();
     // True when any tag or category name contains '|' (so the rename above would
@@ -455,5 +472,7 @@ private:
     QString m_connectionName;
     int m_albumCategoryId = -1; // reserved "Albums" category (system = 1, stored "_system:Albums")
     int m_favoritesTagId = -1;  // reserved "Favorites" album tag (system = 1)
+    int m_autoCategoryId = -1;  // reserved "Automatic" category (system = 1, stored "_system:Automatic")
+    int m_autoTagIds[5] = {-1, -1, -1, -1, -1}; // indexed by autotags::Kind
     bool m_schemaTooNew = false; // set by open() when the library is from a newer build
 };

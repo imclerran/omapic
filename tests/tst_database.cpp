@@ -38,6 +38,10 @@ private slots:
     void favoritesAlbumExistsAndSortsFirst();
     void createAlbumReusesByNameAndRejectsBlank();
 
+    // Automatic tags
+    void setPhotoDimensionsReplacesAutoTags();
+    void restorePhotoRowKeepsDimensionsAndAutoTags();
+
     // Smart albums (saved queries)
     void createSmartAlbumValidatesAndRoundTrips();
     void updateAndDeleteSmartAlbum();
@@ -1904,6 +1908,45 @@ void TestDatabase::photoRowRestoreReattachesArchivedTags()
     // Unknown rows snapshot as empty and refuse to restore.
     QCOMPARE(m_db->photoRow(9999).id, -1);
     QCOMPARE(m_db->restorePhotoRow(PhotoRowSnapshot{}), -1);
+}
+
+// --- Automatic tags ---
+
+void TestDatabase::setPhotoDimensionsReplacesAutoTags()
+{
+    const int photo = m_db->insertPhoto(QStringLiteral("/p/a.jpg"), QStringLiteral("H1"));
+    m_db->setPhotoDimensions(photo, 4000, 3000);
+    QSet<int> ids = m_db->photoTagIds(photo);
+    QVERIFY(ids.contains(m_db->autoTagId(autotags::Kind::Photo)));
+    QVERIFY(ids.contains(m_db->autoTagId(autotags::Kind::Landscape)));
+    QVERIFY(!ids.contains(m_db->autoTagId(autotags::Kind::Portrait)));
+    m_db->setPhotoDimensions(photo, 3000, 4000); // the file was edited: landscape -> portrait
+    ids = m_db->photoTagIds(photo);
+    QVERIFY(ids.contains(m_db->autoTagId(autotags::Kind::Portrait)));
+    QVERIFY(!ids.contains(m_db->autoTagId(autotags::Kind::Landscape)));
+    m_db->setPhotoDimensions(photo, 0, 0); // unreadable: media type only
+    ids = m_db->photoTagIds(photo);
+    QVERIFY(ids.contains(m_db->autoTagId(autotags::Kind::Photo)));
+    QCOMPARE((ids & m_db->autoTagIds()).size(), 1);
+    QVERIFY(m_db->photosMissingDimensions().isEmpty());
+    QCOMPARE(m_db->photosWithUnreadableDimensions().size(), 1);
+    const int video = m_db->insertPhoto(QStringLiteral("/p/v.mp4"), QStringLiteral("H2"));
+    m_db->setPhotoDimensions(video, 1080, 1080);
+    QVERIFY(m_db->photoTagIds(video).contains(m_db->autoTagId(autotags::Kind::Video)));
+    QVERIFY(m_db->photoTagIds(video).contains(m_db->autoTagId(autotags::Kind::Square)));
+}
+
+void TestDatabase::restorePhotoRowKeepsDimensionsAndAutoTags()
+{
+    const int photo = m_db->insertPhoto(QStringLiteral("/p/a.jpg"), QStringLiteral("H1"));
+    m_db->setPhotoDimensions(photo, 3000, 4000);
+    const PhotoRowSnapshot row = m_db->photoRow(photo);
+    QCOMPARE(row.width, 3000); QCOMPARE(row.height, 4000);
+    m_db->deletePhoto(photo);
+    const int back = m_db->restorePhotoRow(row);
+    QVERIFY(back > 0);
+    QVERIFY(m_db->photoTagIds(back).contains(m_db->autoTagId(autotags::Kind::Portrait)));
+    QVERIFY(m_db->photosMissingDimensions().isEmpty());
 }
 
 QTEST_GUILESS_MAIN(TestDatabase)

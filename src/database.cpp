@@ -21,7 +21,7 @@ namespace {
 // and add a matching migrate_(N)_to_(N+1) step for every schema change. A library
 // with a higher version than this is refused by open() (it was written by a newer
 // Omapic). See runMigrations.
-constexpr int kSchemaVersion = 17;
+constexpr int kSchemaVersion = 18;
 
 // Album tags are stored under a reserved, namespaced prefix so an album named
 // "Destiny" can't collide with a user tag "Destiny" (tag names are globally
@@ -108,6 +108,7 @@ bool Database::open(const QString &path, const QString &connectionName)
     // per-instance (in-memory), so this runs on every open regardless of version.
     ensureAlbumsCategory();
     ensureFavoritesAlbum();
+    ensureAutoTags();
 
     // Hashing existing photos and seeding content_tags is slow on a large
     // library, so it is driven from a worker thread (see LibraryWorker), not here.
@@ -190,6 +191,7 @@ bool Database::runMigrations(int fromVersion)
         {15, &Database::migrate_14_to_15, nullptr},
         {16, &Database::migrate_15_to_16, &Database::namesNeedNormalizing},
         {17, &Database::migrate_16_to_17, &Database::smartAlbumsNeedConversion},
+        {18, &Database::migrate_17_to_18, nullptr},
     };
     for (const Step &s : steps) {
         if (s.target <= fromVersion)
@@ -340,6 +342,18 @@ void Database::migrate_7_to_8()
     if (!hasColumn(QStringLiteral("photos"), QStringLiteral("taken_at")))
         q.exec(QStringLiteral("ALTER TABLE photos ADD COLUMN taken_at INTEGER"));
     q.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS idx_photos_taken_at ON photos(taken_at)"));
+}
+
+void Database::migrate_17_to_18()
+{
+    // Display size for the automatic orientation tags. NULL until the worker
+    // backfill reads it; 0 means the file was unreadable. The reserved category
+    // and tags are created by ensureAutoTags() on open.
+    QSqlQuery q(m_db);
+    if (!hasColumn(QStringLiteral("photos"), QStringLiteral("width")))
+        q.exec(QStringLiteral("ALTER TABLE photos ADD COLUMN width INTEGER"));
+    if (!hasColumn(QStringLiteral("photos"), QStringLiteral("height")))
+        q.exec(QStringLiteral("ALTER TABLE photos ADD COLUMN height INTEGER"));
 }
 
 void Database::migrate_8_to_9()
@@ -751,6 +765,115 @@ void Database::resolveReservedIds()
     f.exec();
     if (f.next())
         m_favoritesTagId = f.value(0).toInt();
+    QSqlQuery ac(m_db);
+    ac.prepare(QStringLiteral("SELECT id FROM tag_categories WHERE name = ?"));
+    ac.addBindValue(systemStoredName(QStringLiteral("Automatic")));
+    ac.exec();
+    if (ac.next())
+        m_autoCategoryId = ac.value(0).toInt();
+    for (autotags::Kind kind : autotags::all()) {
+        QSqlQuery t(m_db);
+        t.prepare(QStringLiteral("SELECT id FROM tags WHERE name = ?"));
+        t.addBindValue(autotags::storedName(kind));
+        t.exec();
+        if (t.next())
+            m_autoTagIds[int(kind)] = t.value(0).toInt();
+    }
+}
+
+void Database::ensureAutoTags()
+{
+    const QString catName = systemStoredName(QStringLiteral("Automatic")); // "_system:Automatic"
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral(
+        "INSERT OR IGNORE INTO tag_categories(name, color_slot, system) VALUES(?, 0, 1)"));
+    q.addBindValue(catName);
+    q.exec();
+    QSqlQuery u(m_db);
+    u.prepare(QStringLiteral("UPDATE tag_categories SET system = 1 WHERE name = ?"));
+    u.addBindValue(catName);
+    u.exec();
+    QSqlQuery sel(m_db);
+    sel.prepare(QStringLiteral("SELECT id FROM tag_categories WHERE name = ?"));
+    sel.addBindValue(catName);
+    sel.exec();
+    if (!sel.next())
+        return;
+    m_autoCategoryId = sel.value(0).toInt();
+    for (autotags::Kind kind : autotags::all()) {
+        const QString name = autotags::storedName(kind);
+        QSqlQuery ins(m_db);
+        ins.prepare(QStringLiteral(
+            "INSERT OR IGNORE INTO tags(name, category_id, system) VALUES(?, ?, 1)"));
+        ins.addBindValue(name);
+        ins.addBindValue(m_autoCategoryId);
+        ins.exec();
+        // Keep each automatic tag in its category and marked system.
+        QSqlQuery upd(m_db);
+        upd.prepare(QStringLiteral("UPDATE tags SET category_id = ?, system = 1 WHERE name = ?"));
+        upd.addBindValue(m_autoCategoryId);
+        upd.addBindValue(name);
+        upd.exec();
+        QSqlQuery id(m_db);
+        id.prepare(QStringLiteral("SELECT id FROM tags WHERE name = ?"));
+        id.addBindValue(name);
+        id.exec();
+        if (id.next())
+            m_autoTagIds[int(kind)] = id.value(0).toInt();
+    }
+}
+
+QSet<int> Database::autoTagIds() const
+{
+    QSet<int> out;
+    for (int id : m_autoTagIds)
+        if (id >= 0)
+            out.insert(id);
+    return out;
+}
+
+bool Database::isAutoTag(int tagId) const
+{
+    return tagId >= 0 && autoTagIds().contains(tagId);
+}
+
+void Database::setPhotoDimensions(int photoId, int width, int height)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE photos SET width = ?, height = ? WHERE id = ?"));
+    q.addBindValue(width);
+    q.addBindValue(height);
+    q.addBindValue(photoId);
+    q.exec();
+    const QString path = photoPath(photoId);
+    if (path.isEmpty())
+        return;
+    // Replace (not add to) the automatic tags: an edited file can change orientation.
+    for (int tagId : autoTagIds())
+        unlinkPhotoTag(photoId, tagId);
+    for (autotags::Kind kind : autotags::classify(isVideoPath(path), width, height)) {
+        const int tagId = autoTagId(kind);
+        if (tagId >= 0)
+            linkPhotoTag(photoId, tagId);
+    }
+}
+
+QVector<QPair<int, QString>> Database::photosMissingDimensions()
+{
+    QVector<QPair<int, QString>> todo;
+    QSqlQuery q(QStringLiteral("SELECT id, path FROM photos WHERE width IS NULL"), m_db);
+    while (q.next())
+        todo.append({q.value(0).toInt(), q.value(1).toString()});
+    return todo;
+}
+
+QVector<QPair<int, QString>> Database::photosWithUnreadableDimensions()
+{
+    QVector<QPair<int, QString>> todo;
+    QSqlQuery q(QStringLiteral("SELECT id, path FROM photos WHERE width = 0"), m_db);
+    while (q.next())
+        todo.append({q.value(0).toInt(), q.value(1).toString()});
+    return todo;
 }
 
 void Database::ensureFavoritesAlbum()
@@ -2467,7 +2590,7 @@ PhotoRowSnapshot Database::photoRow(int photoId)
 {
     PhotoRowSnapshot row;
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("SELECT id, path, hash, taken_at, mtime, size FROM photos WHERE id = ?"));
+    q.prepare(QStringLiteral("SELECT id, path, hash, taken_at, mtime, size, width, height FROM photos WHERE id = ?"));
     q.addBindValue(photoId);
     q.exec();
     if (!q.next())
@@ -2478,6 +2601,8 @@ PhotoRowSnapshot Database::photoRow(int photoId)
     row.takenAt = q.value(3).toLongLong();
     row.mtime = q.value(4).toLongLong();
     row.size = q.value(5).toLongLong();
+    row.width = q.value(6).isNull() ? -1 : q.value(6).toInt();
+    row.height = q.value(7).isNull() ? -1 : q.value(7).toInt();
     return row;
 }
 
@@ -2488,8 +2613,11 @@ int Database::restorePhotoRow(const PhotoRowSnapshot &row)
     // insertPhoto clears the orphaned-hash marker the delete left, so the archive
     // is no longer a retention candidate; replaying it reattaches the tags.
     const int id = insertPhoto(row.path, row.hash, row.takenAt, row.mtime, row.size);
-    if (id >= 0)
+    if (id >= 0) {
         applyContentTags(id, row.hash);
+        if (row.width >= 0)
+            setPhotoDimensions(id, row.width, row.height < 0 ? 0 : row.height);
+    }
     return id;
 }
 
