@@ -225,9 +225,25 @@ Rectangle {
                     Label {
                         Layout.leftMargin: 12
                         visible: root.chipCount(searchField.text, true) > 0
-                                 && root.chipCount(searchField.text, false) > 0
+                                 && (root.chipCount(searchField.text, false) > 0 || noUserTags.visible)
                         text: qsTr("Your tags")
                         font.pixelSize: 11
+                        color: palette.placeholderText
+                    }
+
+                    // The "no tags yet" hint, kept clear of the automatic chips
+                    // by living where the user's chips would be.
+                    Label {
+                        id: noUserTags
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        visible: searchField.text.trim() === ""
+                                 && root.chipCount("", true) > 0
+                                 && root.chipCount("", false) === 0
+                        wrapMode: Text.WordWrap
+                        text: qsTr("No tags yet. Select a photo and add some above.")
+                        font.pixelSize: 12
                         color: palette.placeholderText
                     }
 
@@ -250,10 +266,11 @@ Rectangle {
             Label {
                 anchors.centerIn: parent
                 width: parent.width - 24
-                visible: root.chipCount("", false) === 0 || root.matchCount(searchField.text) === 0
+                visible: rep.count === 0
+                         || root.chipCount(searchField.text, true) + root.chipCount(searchField.text, false) === 0
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
-                text: root.chipCount("", false) === 0
+                text: rep.count === 0
                       ? qsTr("No tags yet. Select a photo and add some above.")
                       : qsTr("No tags match “%1”.").arg(searchField.text.trim())
                 color: palette.placeholderText
