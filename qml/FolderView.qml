@@ -66,7 +66,13 @@ Item {
     }
     Connections {
         target: fv.library ? fv.library.filtered : null
-        function onCountChanged() { fv.applyPhotoCount() }
+        // Coalesce a burst of count changes into one rebuild: a filter change
+        // removes or inserts rows one contiguous range at a time, and every
+        // change to `photoCount` hands the grid a new model (every delegate
+        // rebuilt). A tag that alternates photo by photo, like the automatic
+        // orientation tags, produces hundreds of ranges per click, which froze
+        // the window for seconds. Qt.callLater collapses repeats within a tick.
+        function onCountChanged() { Qt.callLater(fv.applyPhotoCount) }
     }
     onLibraryChanged: applyPhotoCount()
     Component.onCompleted: applyPhotoCount()

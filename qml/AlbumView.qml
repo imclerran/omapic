@@ -68,7 +68,10 @@ Item {
     }
     Connections {
         target: av.library ? av.library.filtered : null
-        function onCountChanged() { av.applyPhotoCount() }
+        // Coalesce a burst of count changes into one rebuild (see FolderView):
+        // a filter change arrives as one signal per contiguous row range, and
+        // each `photoCount` change rebuilds every delegate in the grid.
+        function onCountChanged() { Qt.callLater(av.applyPhotoCount) }
     }
     onLibraryChanged: applyPhotoCount()
     Component.onCompleted: applyPhotoCount()
