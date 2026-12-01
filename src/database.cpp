@@ -918,6 +918,23 @@ void readCategory(const QSqlQuery &q, int first, TagInfo &info)
     info.categoryName = q.value(first + 1).toString();
     info.colorSlot = q.value(first + 2).toInt();
 }
+
+// True for a name in the automatic tags' reserved "_auto:" namespace. Tag names
+// compare case-insensitively (COLLATE NOCASE), so the prefix does too.
+bool isReservedAutoName(const QString &name)
+{
+    return autotags::isStoredName(name.toLower());
+}
+
+// Position of an automatic tag's display name in autotags::all() order.
+int autoDisplayRank(const QString &displayName)
+{
+    const QVector<autotags::Kind> &kinds = autotags::all();
+    for (int i = 0; i < kinds.size(); ++i)
+        if (autotags::displayName(kinds[i]) == displayName)
+            return i;
+    return int(kinds.size());
+}
 }
 
 bool Database::beginTransaction()
@@ -1106,6 +1123,8 @@ void Database::sidecarTagsForPhoto(int photoId, QString &hash, QStringList &flat
             favorite = true;
         } else if (categoryId >= 0 && categoryId == m_albumCategoryId) {
             albums << albumDisplayName(name); // strip the "_album:" prefix
+        } else if (isAutoTag(tagId)) {
+            continue; // derived from the file itself, so never written out
         } else {
             flat << name;
             if (categoryId >= 0)
@@ -1341,7 +1360,10 @@ void Database::backfillContentTags()
         "INSERT OR IGNORE INTO content_tags(hash, tag_id) "
         "SELECT p.hash, pt.tag_id FROM photo_tags pt "
         "JOIN photos p ON p.id = pt.photo_id "
-        "WHERE p.hash IS NOT NULL AND p.hash <> ''"));
+        "JOIN tags t ON t.id = pt.tag_id "
+        "WHERE p.hash IS NOT NULL AND p.hash <> '' "
+        "AND (t.category_id IS NULL OR t.category_id <> %1)")
+        .arg(m_autoCategoryId)); // automatic tags are re-derived, never archived
 }
 
 QString Database::activeClause(const QString &alias) const
@@ -1365,6 +1387,27 @@ QString Database::nonSystemTagClause(const QString &alias) const
         "(%1.category_id IS NULL OR %1.category_id NOT IN "
         "(SELECT id FROM tag_categories WHERE system = 1))")
         .arg(alias);
+}
+
+QString Database::visibleTagClause(const QString &alias) const
+{
+    // Like nonSystemTagClause, but the automatic category's tags are shown too:
+    // they live in a system category yet appear as chips and in the sidebar.
+    return QStringLiteral(
+        "(%1.category_id IS NULL OR %1.category_id = %2 OR %1.category_id NOT IN "
+        "(SELECT id FROM tag_categories WHERE system = 1))")
+        .arg(alias)
+        .arg(m_autoCategoryId);
+}
+
+void Database::finishTagInfo(TagInfo &info) const
+{
+    if (m_autoCategoryId < 0 || info.categoryId != m_autoCategoryId)
+        return;
+    info.automatic = true;
+    info.name = autotags::displayFromStored(info.name);
+    info.categoryName.clear();
+    info.colorSlot = -1;
 }
 
 QVector<Photo> Database::loadPhotos(bool activeOnly)
@@ -1419,6 +1462,10 @@ QVector<Photo> Database::loadPhotos(bool activeOnly)
             systemTagIds.insert(s.value(0).toInt());
     }
 
+    // The automatic tags are system tags too, but they surface by display name
+    // in autoTagNames. Resolved once: isAutoTag() would rebuild the set per row.
+    const QSet<int> autoIds = autoTagIds();
+
     // Distribute tags onto photos. Aggregate into one row per photo — each tag
     // packed as "id<RS>name" joined by <US> — so a ~10k-row result crosses the Qt
     // SQL boundary instead of the ~64k-row raw join (the per-row value() marshalling
@@ -1446,7 +1493,9 @@ QVector<Photo> Database::loadPhotos(bool activeOnly)
                 continue;
             const int tagId = entry.left(sep).toInt();
             p.tagIds.insert(tagId);
-            if (!systemTagIds.contains(tagId))
+            if (autoIds.contains(tagId))
+                p.autoTagNames.append(autotags::displayFromStored(entry.mid(sep + 1).toString()));
+            else if (!systemTagIds.contains(tagId))
                 p.tagNames.append(entry.mid(sep + 1).toString());
             if (tagId == m_favoritesTagId)
                 p.favorite = true;
@@ -1457,6 +1506,11 @@ QVector<Photo> Database::loadPhotos(bool activeOnly)
             std::sort(p.tagNames.begin(), p.tagNames.end(),
                       [](const QString &a, const QString &b) {
                           return a.compare(b, Qt::CaseInsensitive) < 0;
+                      });
+        if (p.autoTagNames.size() > 1)
+            std::sort(p.autoTagNames.begin(), p.autoTagNames.end(),
+                      [](const QString &a, const QString &b) {
+                          return autoDisplayRank(a) < autoDisplayRank(b);
                       });
     }
 
@@ -1543,7 +1597,7 @@ QVector<TagInfo> Database::activeTags(const QString &folderScope, const QList<in
                   .arg(activeClause(QStringLiteral("p")),
                        QLatin1String(kTagCategoryColumns),
                        QLatin1String(kTagCategoryJoin), scope,
-                       nonSystemTagClause(QStringLiteral("t"))));
+                       visibleTagClause(QStringLiteral("t"))));
     if (!folderScope.isEmpty()) {
         q.addBindValue(folderScope);
         q.addBindValue(folderScope);
@@ -1555,6 +1609,7 @@ QVector<TagInfo> Database::activeTags(const QString &folderScope, const QList<in
         info.name = q.value(1).toString();
         info.count = q.value(2).toInt();
         readCategory(q, 3, info);
+        finishTagInfo(info);
         tags.append(info);
     }
     return tags;
@@ -1597,7 +1652,7 @@ QVector<TagInfo> Database::coOccurringTags(const QList<int> &selected, const QSt
         "ORDER BY t.name")
         .arg(activeClause(QStringLiteral("p")), inList, QString::number(selected.size()),
              QLatin1String(kTagCategoryColumns), QLatin1String(kTagCategoryJoin), scope,
-             nonSystemTagClause(QStringLiteral("t")));
+             visibleTagClause(QStringLiteral("t")));
 
     QSqlQuery q(m_db);
     q.prepare(sql);
@@ -1614,6 +1669,7 @@ QVector<TagInfo> Database::coOccurringTags(const QList<int> &selected, const QSt
         info.name = q.value(1).toString();
         info.count = q.value(2).toInt();
         readCategory(q, 3, info);
+        finishTagInfo(info);
         tags.append(info);
     }
     return tags;
@@ -1650,7 +1706,12 @@ QVector<TagInfo> Database::facetTags(const QString &folderScope, const QList<int
             tags.append(t);
         }
     }
+    // Automatic tags first, in their fixed order; then user tags by name.
     std::sort(tags.begin(), tags.end(), [](const TagInfo &a, const TagInfo &b) {
+        if (a.automatic != b.automatic)
+            return a.automatic;
+        if (a.automatic)
+            return autoDisplayRank(a.name) < autoDisplayRank(b.name);
         return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
     });
     return tags;
@@ -2010,8 +2071,8 @@ void Database::applyContentTags(int photoId, const QString &hash)
 
 void Database::rememberContentTag(const QString &hash, int tagId)
 {
-    if (hash.isEmpty())
-        return;
+    if (hash.isEmpty() || isAutoTag(tagId))
+        return; // automatic tags are re-derived from the file, never archived
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("INSERT OR IGNORE INTO content_tags(hash, tag_id) VALUES(?, ?)"));
     q.addBindValue(hash);
@@ -2097,6 +2158,8 @@ void Database::clearOrphanedHash(const QString &hash)
 int Database::ensureTag(const QString &rawName)
 {
     const QString name = sanitizeName(rawName);
+    if (isReservedAutoName(name))
+        return -1; // the "_auto:" namespace belongs to the automatic tags
     // An alias resolves to its canonical tag — never materialize a tag for it.
     const int aliased = aliasTarget(name);
     if (aliased >= 0)
@@ -2117,6 +2180,10 @@ int Database::ensureTag(const QString &rawName)
 
 int Database::tagIdByName(const QString &name)
 {
+    // A typed name never reaches an automatic tag (ensureAutoTags looks its rows
+    // up directly).
+    if (isReservedAutoName(name))
+        return -1;
     // The name column is COLLATE NOCASE, so this matches regardless of case.
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT id FROM tags WHERE name = ?"));
@@ -2140,9 +2207,12 @@ QString Database::tagName(int tagId)
 
 void Database::renameTag(int tagId, const QString &newName)
 {
+    const QString name = sanitizeName(newName);
+    if (isAutoTag(tagId) || isReservedAutoName(name))
+        return; // automatic tags are fixed, and no user tag may take their prefix
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("UPDATE tags SET name = ? WHERE id = ?"));
-    q.addBindValue(sanitizeName(newName));
+    q.addBindValue(name);
     q.addBindValue(tagId);
     q.exec();
 }
@@ -2167,6 +2237,8 @@ bool Database::unlinkPhotoTag(int photoId, int tagId)
 
 void Database::linkTagToContent(int photoId, int tagId)
 {
+    if (isAutoTag(tagId))
+        return; // only setPhotoDimensions assigns automatic tags
     const QString hash = photoHash(photoId);
     if (hash.isEmpty()) {
         linkPhotoTag(photoId, tagId);
@@ -2184,6 +2256,8 @@ void Database::linkTagToContent(int photoId, int tagId)
 
 void Database::unlinkTagFromContent(int photoId, int tagId)
 {
+    if (isAutoTag(tagId))
+        return; // only setPhotoDimensions removes automatic tags
     const QString hash = photoHash(photoId);
     if (hash.isEmpty()) {
         unlinkPhotoTag(photoId, tagId);
@@ -2279,6 +2353,8 @@ int Database::aliasTarget(const QString &name)
 
 int Database::resolveTagName(const QString &name)
 {
+    if (isReservedAutoName(name.trimmed()))
+        return -1;
     const int aliased = aliasTarget(name);
     if (aliased >= 0)
         return aliased;
@@ -2334,7 +2410,7 @@ QVector<AliasInfo> Database::loadAliases(bool activeOnly)
 bool Database::createAlias(const QString &rawName, int tagId)
 {
     const QString name = sanitizeName(rawName).trimmed();
-    if (name.isEmpty() || tagId < 0)
+    if (name.isEmpty() || tagId < 0 || isAutoTag(tagId))
         return false;
     // Can't alias a tag to its own name, and alias names are unique among aliases.
     if (name.compare(tagName(tagId), Qt::CaseInsensitive) == 0)
@@ -2408,6 +2484,8 @@ void Database::addImplication(int antecedentId, int consequentId)
 {
     if (antecedentId < 0 || consequentId < 0 || antecedentId == consequentId)
         return;
+    if (isAutoTag(antecedentId) || isAutoTag(consequentId))
+        return; // automatic tags follow the file, not other tags
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral(
         "INSERT OR IGNORE INTO tag_implications(antecedent_id, consequent_id) VALUES(?, ?)"));
@@ -2544,8 +2622,8 @@ TagApplyRecord Database::applyTagRecorded(int photoId, int tagId)
     TagApplyRecord rec;
     rec.photoId = photoId;
     rec.tagId = tagId;
-    if (photoId < 0 || tagId < 0)
-        return rec;
+    if (photoId < 0 || tagId < 0 || isAutoTag(tagId))
+        return rec; // nothing applied
     rec.hash = photoHash(photoId);
 
     // Diff the rows around the same three steps Library::addTag has always run,
@@ -2631,7 +2709,7 @@ QVector<TagInfo> Database::photoTags(int photoId)
         "%2"
         "WHERE pt.photo_id = ? AND %3 ORDER BY t.name")
         .arg(QLatin1String(kTagCategoryColumns), QLatin1String(kTagCategoryJoin),
-             nonSystemTagClause(QStringLiteral("t"))));
+             visibleTagClause(QStringLiteral("t"))));
     q.addBindValue(photoId);
     q.exec();
     while (q.next()) {
@@ -2639,6 +2717,7 @@ QVector<TagInfo> Database::photoTags(int photoId)
         info.id = q.value(0).toInt();
         info.name = q.value(1).toString();
         readCategory(q, 2, info);
+        finishTagInfo(info);
         out.append(info);
     }
     return out;
@@ -2908,14 +2987,15 @@ void Database::fillVocabulary(oql::MapVocabulary &vocab)
 {
     {
         // Every tag by its stored name. Albums are tags too, under the "_album:"
-        // prefix: they go into the album table by display name instead.
+        // prefix: they go into the album table by display name instead. The
+        // automatic tags go in by display name, apart from the user tags.
         QSqlQuery q(QStringLiteral("SELECT id, name FROM tags"), m_db);
         while (q.next()) {
             const int id = q.value(0).toInt();
             const QString name = q.value(1).toString();
             if (autotags::isStoredName(name))
-                continue; // kept out of the vocabulary until it learns automatic tags
-            if (name.startsWith(kAlbumPrefix))
+                vocab.addAutoTag(id, autotags::displayFromStored(name));
+            else if (name.startsWith(kAlbumPrefix))
                 vocab.addAlbum(id, albumDisplayName(name));
             else
                 vocab.addTag(id, name);
@@ -2944,6 +3024,7 @@ oql::EvalContext Database::evalContext()
     ctx.favoritesTagId = m_favoritesTagId;
     for (int id : albumTagIds())
         ctx.albumTagIds.insert(id);
+    ctx.autoTagIds = autoTagIds();
     QSqlQuery q(QStringLiteral("SELECT id, category_id FROM tags WHERE category_id IS NOT NULL"), m_db);
     while (q.next())
         ctx.tagCategory.insert(q.value(0).toInt(), q.value(1).toInt());
@@ -3090,6 +3171,9 @@ void Database::deleteCategory(int categoryId)
 
 void Database::setTagCategory(int tagId, int categoryId)
 {
+    // The automatic tags stay in their reserved category, and no other tag joins it.
+    if (isAutoTag(tagId) || (categoryId >= 0 && categoryId == m_autoCategoryId))
+        return;
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("UPDATE tags SET category_id = ? WHERE id = ?"));
     q.addBindValue(categoryId < 0 ? QVariant(QMetaType(QMetaType::Int)) : QVariant(categoryId));

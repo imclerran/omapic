@@ -381,6 +381,11 @@ private:
     // tag: one not in a reserved (system) category. Used to keep album/favorites
     // tags out of every tag list, autocomplete, and the detail panel.
     QString nonSystemTagClause(const QString &alias) const;
+    // User tags plus the automatic tags: every tag a photo shows as a chip or the
+    // sidebar lists, but not the hidden album/favorites tags.
+    QString visibleTagClause(const QString &alias) const;
+    // Present an automatic tag by its display name, with no category or color.
+    void finishTagInfo(TagInfo &info) const;
     // The canonical tag id an alias name maps to, -1 when `name` isn't an alias.
     int aliasTarget(const QString &name);
     // Fold one tag's links into another: move photo_tags / content_tags /

@@ -49,8 +49,11 @@ struct Photo {
     // Every tag id on the photo, including the hidden album/favorites tags (the
     // album filter and the star need them); tagNames carries only the user-visible
     // (non-system) names, so album membership never shows as a chip or tag badge.
+    // The automatic tags (photo/video, orientation) are in tagIds too; their
+    // display names go to autoTagNames (in autotags::all() order), never tagNames.
     QSet<int> tagIds;
     QStringList tagNames;
+    QStringList autoTagNames;
     // Accent-/case-folded concatenation of the file name and tag names, built by
     // PhotoModel for the gallery search so filtering doesn't re-fold every row on
     // every keystroke. Not populated by the database layer.
@@ -66,7 +69,8 @@ struct Photo {
         return id == o.id && path == o.path && fileName == o.fileName
             && isVideo == o.isVideo && takenAt == o.takenAt
             && isDuplicate == o.isDuplicate && favorite == o.favorite
-            && tagIds == o.tagIds && tagNames == o.tagNames;
+            && tagIds == o.tagIds && tagNames == o.tagNames
+            && autoTagNames == o.autoTagNames;
     }
     bool operator!=(const Photo &o) const { return !(*this == o); }
 };
@@ -80,6 +84,9 @@ struct TagInfo {
     int categoryId = -1;
     QString categoryName;
     int colorSlot = -1;
+    // An app-assigned automatic tag (see autotags.h): visible but read-only. name
+    // is then the display name, categoryName empty and colorSlot -1.
+    bool automatic = false;
 };
 
 // A user-defined grouping of tags (place, event, artist, ...). Tags inherit the

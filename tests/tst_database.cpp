@@ -41,6 +41,10 @@ private slots:
     // Automatic tags
     void setPhotoDimensionsReplacesAutoTags();
     void restorePhotoRowKeepsDimensionsAndAutoTags();
+    void autoTagsAreVisibleButNotUserTags();
+    void autoTagsStayOutOfArchiveAndSidecar();
+    void autoTagsRefuseMutation();
+    void vocabularyAndContextCarryAutoTags();
 
     // Smart albums (saved queries)
     void createSmartAlbumValidatesAndRoundTrips();
@@ -1947,6 +1951,105 @@ void TestDatabase::restorePhotoRowKeepsDimensionsAndAutoTags()
     QVERIFY(back > 0);
     QVERIFY(m_db->photoTagIds(back).contains(m_db->autoTagId(autotags::Kind::Portrait)));
     QVERIFY(m_db->photosMissingDimensions().isEmpty());
+}
+
+void TestDatabase::autoTagsAreVisibleButNotUserTags()
+{
+    const int folder = m_db->insertFolder(QStringLiteral("/lib"));
+    Q_UNUSED(folder);
+    const int photo = m_db->insertPhoto(QStringLiteral("/lib/a.jpg"), QStringLiteral("H1"));
+    m_db->setPhotoDimensions(photo, 3000, 4000);
+    const int beach = m_db->ensureTag(QStringLiteral("beach"));
+    QVERIFY(m_db->linkPhotoTag(photo, beach));
+
+    // Sidebar / facets / chips: automatic tags present, presented by display name, flagged.
+    QStringList active; bool sawAuto = false;
+    for (const TagInfo &t : m_db->activeTags()) { active << t.name; if (t.automatic) { sawAuto = true; QCOMPARE(t.colorSlot, -1); QVERIFY(t.categoryName.isEmpty()); } }
+    QVERIFY(sawAuto);
+    QVERIFY(active.contains(QStringLiteral("portrait")) && active.contains(QStringLiteral("photo")) && active.contains(QStringLiteral("beach")));
+    QVERIFY(!active.contains(QStringLiteral("_auto:portrait")));
+    QStringList facet; for (const TagInfo &t : m_db->facetTags({}, {beach}, true)) facet << t.name;
+    QVERIFY(facet.contains(QStringLiteral("portrait")));
+    QStringList chips; for (const TagInfo &t : m_db->photoTags(photo)) chips << t.name;
+    QVERIFY(chips.contains(QStringLiteral("portrait")) && chips.contains(QStringLiteral("beach")));
+
+    // Manager / autocomplete / samples: user tags only.
+    QStringList managed; for (const TagInfo &t : m_db->loadTags()) managed << t.name;
+    QCOMPARE(managed, QStringList{QStringLiteral("beach")});
+    QCOMPARE(m_db->allTagNames(), QStringList{QStringLiteral("beach")});
+    const QVector<TagSampleCandidate> pool = m_db->tagSampleCandidates(beach, 5);
+    QCOMPARE(pool.size(), 1);
+    QVERIFY((pool.first().tagIds & m_db->autoTagIds()).isEmpty());
+
+    // loadPhotos splits the names.
+    for (const Photo &p : m_db->loadPhotos()) {
+        QCOMPARE(p.tagNames, QStringList{QStringLiteral("beach")});
+        QCOMPARE(p.autoTagNames, (QStringList{QStringLiteral("photo"), QStringLiteral("portrait")}));
+        QVERIFY(p.tagIds.contains(m_db->autoTagId(autotags::Kind::Portrait)));
+    }
+}
+
+void TestDatabase::autoTagsStayOutOfArchiveAndSidecar()
+{
+    const int photo = m_db->insertPhoto(QStringLiteral("/p/a.jpg"), QStringLiteral("H1"));
+    m_db->setPhotoDimensions(photo, 4000, 3000);
+    m_db->backfillContentTags();
+    const int portrait = m_db->autoTagId(autotags::Kind::Portrait), landscape = m_db->autoTagId(autotags::Kind::Landscape);
+    m_db->rememberContentTag(QStringLiteral("H1"), landscape);          // refused
+    const TagApplyRecord rec = m_db->applyTagRecorded(photo, portrait); // refused
+    QVERIFY(!rec.changedAnything());
+    QSqlQuery q(QSqlDatabase::database(m_conn));
+    q.exec(QStringLiteral("SELECT COUNT(*) FROM content_tags"));
+    QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 0);
+    QString hash; QStringList flat, albums; QList<QPair<QString, QString>> categorized; bool fav = false;
+    m_db->sidecarTagsForPhoto(photo, hash, flat, categorized, albums, fav);
+    QVERIFY(flat.isEmpty()); QVERIFY(categorized.isEmpty());
+}
+
+void TestDatabase::autoTagsRefuseMutation()
+{
+    const int photo = m_db->insertPhoto(QStringLiteral("/p/a.jpg"), QStringLiteral("H1"));
+    m_db->setPhotoDimensions(photo, 4000, 3000);
+    const int landscape = m_db->autoTagId(autotags::Kind::Landscape);
+    const int portrait = m_db->autoTagId(autotags::Kind::Portrait);
+    m_db->unlinkTagFromContent(photo, landscape);
+    QVERIFY(m_db->photoTagIds(photo).contains(landscape));           // still there
+    m_db->linkTagToContent(photo, portrait);
+    QVERIFY(!m_db->photoTagIds(photo).contains(portrait));           // not added by hand
+    m_db->renameTag(landscape, QStringLiteral("wide"));
+    QCOMPARE(m_db->tagName(landscape), QStringLiteral("_auto:landscape"));
+    m_db->deleteTag(landscape);
+    QVERIFY(m_db->isAutoTag(landscape) && !m_db->tagName(landscape).isEmpty());
+    const int cat = m_db->insertCategory(QStringLiteral("Mine"), 0);
+    m_db->setTagCategory(landscape, cat);
+    QCOMPARE(m_db->tagCategoryId(landscape), m_db->autoCategoryId());
+    const int beach = m_db->ensureTag(QStringLiteral("beach"));
+    m_db->setTagCategory(beach, m_db->autoCategoryId());               // a user tag can't join the category
+    QCOMPARE(m_db->tagCategoryId(beach), -1);
+    QVERIFY(!m_db->createAlias(QStringLiteral("tall"), portrait));
+    m_db->addImplication(beach, portrait); m_db->addImplication(portrait, beach);
+    QVERIFY(m_db->implications().isEmpty());
+    // A typed name never reaches an _auto: row; "portrait" is a fresh user tag.
+    QCOMPARE(m_db->tagIdByName(QStringLiteral("_auto:portrait")), -1);
+    QCOMPARE(m_db->resolveTagName(QStringLiteral("portrait")), -1);
+    const int userPortrait = m_db->ensureTag(QStringLiteral("portrait"));
+    QVERIFY(userPortrait > 0 && userPortrait != portrait && !m_db->isAutoTag(userPortrait));
+    QCOMPARE(m_db->ensureTag(QStringLiteral("_auto:square")), -1);
+    // Nor can a user tag be renamed into the reserved prefix.
+    m_db->renameTag(beach, QStringLiteral("_auto:tall"));
+    QCOMPARE(m_db->tagName(beach), QStringLiteral("beach"));
+}
+
+void TestDatabase::vocabularyAndContextCarryAutoTags()
+{
+    const int userPortrait = m_db->ensureTag(QStringLiteral("portrait"));
+    oql::MapVocabulary v; m_db->fillVocabulary(v);
+    QCOMPARE(v.resolve(oql::NameKind::Tag, QStringLiteral("portrait")), userPortrait); // user tag wins
+    QCOMPARE(v.resolve(oql::NameKind::Tag, QStringLiteral("landscape")), m_db->autoTagId(autotags::Kind::Landscape));
+    QVERIFY(!v.names(oql::NameKind::Tag).contains(QStringLiteral("landscape")));      // not a listed tag
+    QCOMPARE(v.resolve(oql::NameKind::Category, QStringLiteral("automatic")), -1);
+    const oql::EvalContext ctx = m_db->evalContext();
+    QCOMPARE(ctx.autoTagIds, m_db->autoTagIds());
 }
 
 QTEST_GUILESS_MAIN(TestDatabase)
