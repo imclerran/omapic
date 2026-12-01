@@ -121,6 +121,65 @@ QString formatDuration(double seconds)
     return QStringLiteral("%1:%2").arg(mm).arg(ss, 2, 10, QLatin1Char('0'));
 }
 
+// Pixel size as the viewer and thumbnails display it: they decode with
+// QImageReader::setAutoTransform(true), so ask the same reader whether its
+// handler applies a quarter turn (EXIF orientations 5-8, or a format's own
+// rotation such as HEIF's) rather than reading EXIF separately and risking a
+// double swap. Invalid when unreadable.
+QSize displayedImageSize(const QString &path)
+{
+    QImageReader reader(path);
+    reader.setAutoTransform(true);
+    QSize sz = reader.size();
+    if (sz.isValid() && (reader.transformation() & QImageIOHandler::TransformationRotate90))
+        sz.transpose();
+    return sz;
+}
+
+// A video's display size via ffprobe: stream width/height, swapped when the
+// rotation (side data `rotation`, else the older `rotate` tag) is a quarter turn.
+QSize videoDisplaySize(const QString &path)
+{
+    QProcess proc;
+    proc.start(QStringLiteral("ffprobe"),
+               {QStringLiteral("-v"), QStringLiteral("quiet"),
+                QStringLiteral("-select_streams"), QStringLiteral("v:0"),
+                QStringLiteral("-show_entries"),
+                QStringLiteral("stream=width,height:stream_tags=rotate:stream_side_data=rotation"),
+                QStringLiteral("-of"), QStringLiteral("json"), path});
+    if (!proc.waitForStarted(3000))
+        return {};
+    if (!proc.waitForFinished(5000)) {
+        proc.kill();
+        return {};
+    }
+    const QJsonArray streams = QJsonDocument::fromJson(proc.readAllStandardOutput())
+                                   .object().value(QStringLiteral("streams")).toArray();
+    if (streams.isEmpty())
+        return {};
+    const QJsonObject s = streams.first().toObject();
+    QSize sz(s.value(QStringLiteral("width")).toInt(), s.value(QStringLiteral("height")).toInt());
+    if (sz.width() <= 0 || sz.height() <= 0)
+        return {};
+
+    const auto number = [](const QJsonValue &v) { return v.isString() ? v.toString().toDouble() : v.toDouble(); };
+    double rotation = 0;
+    bool found = false;
+    for (const QJsonValue &v : s.value(QStringLiteral("side_data_list")).toArray()) {
+        const QJsonValue r = v.toObject().value(QStringLiteral("rotation"));
+        if (!r.isUndefined()) {
+            rotation = number(r);
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        rotation = number(s.value(QStringLiteral("tags")).toObject().value(QStringLiteral("rotate")));
+    if (qAbs(qRound(rotation)) % 180 == 90)
+        sz.transpose();
+    return sz;
+}
+
 } // namespace
 
 qint64 capturedAtEpoch(const QString &path, bool isVideo)
@@ -200,7 +259,18 @@ ImportMetadata readImportMetadata(const QString &path, bool isVideo)
         } catch (...) {
             // Unreadable/metadata-less file: fall through to the mtime date.
         }
+        const QSize sz = displayedImageSize(path);
+        if (sz.isValid()) {
+            m.width = sz.width();
+            m.height = sz.height();
+        }
     } else {
+        const QSize sz = videoDisplaySize(path);
+        if (sz.isValid()) {
+            m.width = sz.width();
+            m.height = sz.height();
+        }
+
         // Videos have no EXIF; take the container creation time via ffprobe.
         const QDateTime dt = videoCaptureDateTime(path);
         if (dt.isValid())
@@ -213,6 +283,13 @@ ImportMetadata readImportMetadata(const QString &path, bool isVideo)
             m.takenAt = fi.lastModified().toSecsSinceEpoch();
     }
     return m;
+}
+
+QSize readDisplaySize(const QString &path, bool isVideo)
+{
+    if (isVideo)
+        return videoDisplaySize(path);
+    return displayedImageSize(path);
 }
 
 PhotoMetadata readPhotoMetadata(const QString &path, bool isVideo)
@@ -256,18 +333,6 @@ PhotoMetadata readPhotoMetadata(const QString &path, bool isVideo)
         return m;
     }
 
-    // Pixel dimensions from the image header (cheap, covers every format Qt can
-    // read). Swapped below if EXIF orientation rotates the image a quarter turn,
-    // so the figure matches the photo as displayed.
-    int w = -1, h = -1;
-    QImageReader reader(path);
-    const QSize sz = reader.size();
-    if (sz.isValid()) {
-        w = sz.width();
-        h = sz.height();
-    }
-
-    int orientation = 0;
     try {
         Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(path.toStdString());
         if (image.get()) {
@@ -304,22 +369,16 @@ PhotoMetadata readPhotoMetadata(const QString &path, bool isVideo)
                     m.camera = make;
                 else
                     m.camera = make + QLatin1Char(' ') + model;
-
-                const QString ori = getStr("Exif.Image.Orientation");
-                if (!ori.isEmpty())
-                    orientation = ori.toInt();
             }
         }
     } catch (...) {
         // Corrupt or unsupported metadata: leave the EXIF fields empty.
     }
 
-    // Orientation values 5–8 rotate the image 90°, so width and height swap.
-    if (w > 0 && h > 0) {
-        if (orientation >= 5 && orientation <= 8)
-            std::swap(w, h);
-        m.dimensions = QStringLiteral("%1 × %2").arg(w).arg(h);
-    }
+    // Size as displayed, measured the way the viewer decodes it.
+    const QSize sz = displayedImageSize(path);
+    if (sz.isValid())
+        m.dimensions = QStringLiteral("%1 × %2").arg(sz.width()).arg(sz.height());
 
     return m;
 }

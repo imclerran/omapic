@@ -36,14 +36,42 @@ void MapVocabulary::addAlias(const QString &alias, int tagId)
     t.allNames.append(alias);
 }
 
+void MapVocabulary::addAutoTag(int id, const QString &displayName)
+{
+    m_autoTags.byFolded.insert(foldName(displayName), id);
+    m_autoTags.byId.insert(id, displayName);
+    m_autoTags.allNames.append(displayName);
+}
+
 int MapVocabulary::resolve(NameKind kind, const QString &folded) const
 {
-    return table(kind).byFolded.value(folded, -1);
+    const int id = table(kind).byFolded.value(folded, -1);
+    if (id < 0 && kind == NameKind::Tag)
+        return resolveAuto(folded);
+    return id;
 }
 
 QString MapVocabulary::name(NameKind kind, int id) const
 {
-    return table(kind).byId.value(id);
+    const QString n = table(kind).byId.value(id);
+    if (n.isEmpty() && kind == NameKind::Tag)
+        return m_autoTags.byId.value(id);
+    return n;
+}
+
+int MapVocabulary::resolveAuto(const QString &folded) const
+{
+    return m_autoTags.byFolded.value(folded, -1);
+}
+
+bool MapVocabulary::isAutoTag(int tagId) const
+{
+    return m_autoTags.byId.contains(tagId);
+}
+
+QStringList MapVocabulary::autoNames() const
+{
+    return m_autoTags.allNames;
 }
 
 QStringList MapVocabulary::names(NameKind kind) const
@@ -257,7 +285,10 @@ void emitNode(const Node &n, QVector<Piece> &out, const Vocabulary &vocab)
 {
     switch (n.kind) {
     case NodeKind::Tag:
-        out.append({leafName(n, vocab), true, NameKind::Tag});
+        if (vocab.isAutoTag(n.id))
+            out.append({syntax::kIsKey + QLatin1Char(':') + leafName(n, vocab), false});
+        else
+            out.append({leafName(n, vocab), true, NameKind::Tag});
         break;
     case NodeKind::Album:
         out.append({syntax::kAlbumKey + QLatin1Char(':'), false});
@@ -345,7 +376,7 @@ bool matches(const Node &n, const QSet<int> &photoTags, const EvalContext &ctx)
         return ctx.favoritesTagId >= 0 && photoTags.contains(ctx.favoritesTagId);
     case NodeKind::Untagged:
         for (int t : photoTags)
-            if (!ctx.albumTagIds.contains(t))
+            if (!ctx.albumTagIds.contains(t) && !ctx.autoTagIds.contains(t))
                 return false;
         return true;
     case NodeKind::Not:

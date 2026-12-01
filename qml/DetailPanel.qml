@@ -89,18 +89,25 @@ Rectangle {
         if (n === 1) {
             chips = ct.map(function (t) {
                 return { id: t.id, name: t.name, label: t.name, partial: false,
+                         automatic: t.automatic === true,
                          colorSlot: t.colorSlot, categoryName: t.categoryName }
             })
-            appliedLower = ct.map(function (t) { return t.name.toLowerCase() })
+            // Automatic names ("landscape") never hide a same-named user tag.
+            appliedLower = ct.filter(function (t) { return t.automatic !== true })
+                             .map(function (t) { return t.name.toLowerCase() })
         } else {
-            chips = ct.map(function (t) {
+            // An automatic tag can't be applied to the rest of a selection, so it
+            // shows only when every selected photo has it — never as a partial.
+            chips = ct.filter(function (t) { return !(t.automatic === true && t.count < n) })
+                      .map(function (t) {
                 return { id: t.id, name: t.name,
                          label: t.name + "  (" + t.count + "/" + n + ")",
                          partial: t.count < n, // on some but not all selected
+                         automatic: t.automatic === true,
                          colorSlot: t.colorSlot, categoryName: t.categoryName }
             })
-            // Only hide tags already on every selected photo.
-            appliedLower = ct.filter(function (t) { return t.count === n })
+            // Only hide user tags already on every selected photo.
+            appliedLower = ct.filter(function (t) { return t.count === n && t.automatic !== true })
                              .map(function (t) { return t.name.toLowerCase() })
         }
     }
@@ -315,17 +322,21 @@ Rectangle {
                 delegate: Rectangle {
                     id: chip
                     required property var modelData
-                    readonly property bool categorized: modelData.colorSlot >= 0
+                    // Automatic tags are read-only: neutral grey, an icon, no ✕,
+                    // no click action and no tooltip.
+                    readonly property bool automatic: modelData.automatic === true
+                    readonly property bool categorized: !chip.automatic && modelData.colorSlot >= 0
                     readonly property color tint: root.categoryColor(modelData.colorSlot)
                     radius: height / 2
                     height: 24
-                    width: chipRow.implicitWidth + 12
+                    width: chipRow.implicitWidth + (chip.automatic ? 16 : 12)
                     // Partial tags (on only some of the selection) read as
                     // "unfilled" to hint they can be completed with a click.
                     // Categorized tags carry their category's color on the border
                     // and as a light tint; uncategorized ones keep a neutral grey
                     // border, matching the filter sidebar and the tag-info popover.
-                    color: modelData.partial ? "transparent"
+                    color: chip.automatic ? sys.alternateBase
+                         : modelData.partial ? "transparent"
                          : chip.categorized ? Qt.alpha(chip.tint, 0.18)
                          : sys.alternateBase
                     border.color: chip.categorized ? chip.tint : sys.mid
@@ -334,7 +345,7 @@ Rectangle {
                     // Sits below the row so the ✕ button still gets its own clicks.
                     MouseArea {
                         anchors.fill: parent
-                        enabled: modelData.partial === true
+                        enabled: modelData.partial === true && !chip.automatic
                         cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                         onClicked: root.commitTag(modelData.name)
                     }
@@ -343,7 +354,8 @@ Rectangle {
                     // partial chip, else the category name (color alone shouldn't
                     // carry the meaning).
                     HoverHandler { id: chipHover }
-                    ToolTip.visible: chipHover.hovered && (modelData.partial === true || chip.categorized)
+                    ToolTip.visible: !chip.automatic && chipHover.hovered
+                                     && (modelData.partial === true || chip.categorized)
                     ToolTip.delay: modelData.partial === true ? 0 : 500
                     ToolTip.text: modelData.partial === true
                                   ? qsTr("Apply to all %1 selected").arg(root.count)
@@ -353,11 +365,18 @@ Rectangle {
                         id: chipRow
                         anchors.centerIn: parent
                         spacing: 2
+                        AutoTagIcon {
+                            visible: chip.automatic
+                            name: modelData.name
+                            color: palette.text
+                            Layout.rightMargin: 2
+                        }
                         Label {
                             text: modelData.label
                             font.pixelSize: 12
                         }
                         ToolButton {
+                            visible: !chip.automatic
                             text: "✕"
                             font.pixelSize: 11
                             implicitWidth: 18

@@ -66,7 +66,13 @@ Item {
     }
     Connections {
         target: fv.library ? fv.library.filtered : null
-        function onCountChanged() { fv.applyPhotoCount() }
+        // Coalesce a burst of count changes into one rebuild: a filter change
+        // removes or inserts rows one contiguous range at a time, and every
+        // change to `photoCount` hands the grid a new model (every delegate
+        // rebuilt). A tag that alternates photo by photo, like the automatic
+        // orientation tags, produces hundreds of ranges per click, which froze
+        // the window for seconds. Qt.callLater collapses repeats within a tick.
+        function onCountChanged() { Qt.callLater(fv.applyPhotoCount) }
     }
     onLibraryChanged: applyPhotoCount()
     Component.onCompleted: applyPhotoCount()
@@ -231,6 +237,7 @@ Item {
                         filePath: cell.photo ? cell.photo.filePath : ""
                         isVideo: cell.photo ? (cell.photo.isVideo === true) : false
                         tagCount: cell.photo ? cell.photo.tagCount : 0
+                        orientation: cell.photo ? (cell.photo.orientation || "") : ""
                         favorite: cell.photo ? (cell.photo.favorite === true) : false
                         selected: cell.photo ? (fv.selectedIds.indexOf(cell.photo.id) !== -1) : false
                         onClicked: (modifiers) => { if (cell.photo) fv.cellClicked(cell.index, modifiers) }

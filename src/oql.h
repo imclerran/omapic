@@ -27,7 +27,12 @@
 //   ( … )        grouping ('(' at the start of a term always opens a group)
 //   "…"          a literal name, never syntax
 //   is:fav       in Favorites
-//   is:untagged  no user-visible tags (album / Favorites membership don't count)
+//   is:untagged  no user-visible tags (album / Favorites membership and the
+//                automatic tags don't count)
+//   is:<name>    carries the automatic tag <name> (photo, video, portrait,
+//                landscape, square — see autotags.h). A bare `portrait` means
+//                the user's own tag of that name when there is one, and the
+//                automatic tag otherwise; is:portrait is the canonical form.
 //   album:<name> in a manual album or a smart album, by name
 //   cat:<name>   carries any tag of that category
 // Precedence, tightest first: NOT, OR, AND — so `beach sunset | sunrise` means
@@ -66,9 +71,20 @@ public:
     virtual int resolve(NameKind kind, const QString &folded) const = 0;
     // The current display name of an id, empty when unknown.
     virtual QString name(NameKind kind, int id) const = 0;
-    // Every display name of a kind (for Tag, alias names included). Used for
-    // "did you mean" suggestions and for deciding when the formatter must quote.
+    // Every display name of a kind (for Tag, alias names included; automatic
+    // tag names excluded). Used for "did you mean" suggestions and for deciding
+    // when the formatter must quote.
     virtual QStringList names(NameKind kind) const = 0;
+
+    // Automatic tags (autotags.h): app-assigned tags written is:<name>. They are
+    // tag ids like any other — name(Tag, id) gives the display name, and
+    // resolve(Tag, …) falls back to them when no user tag has the name.
+    // The automatic tag id for a folded display name, or -1.
+    virtual int resolveAuto(const QString &folded) const = 0;
+    // True when a tag id is an automatic tag.
+    virtual bool isAutoTag(int tagId) const = 0;
+    // The automatic tags' display names, in autotags::all() order.
+    virtual QStringList autoNames() const = 0;
 };
 
 // A Vocabulary over plain in-memory tables. The app fills one from the database
@@ -81,10 +97,16 @@ public:
     void addSmartAlbum(int id, const QString &name) { add(NameKind::SmartAlbum, id, name); }
     void addCategory(int id, const QString &name) { add(NameKind::Category, id, name); }
     void add(NameKind kind, int id, const QString &name);
+    // An automatic tag, kept apart from the user tags: Tag lookups fall back to
+    // it, but names(Tag) never lists it.
+    void addAutoTag(int id, const QString &displayName);
 
     int resolve(NameKind kind, const QString &folded) const override;
     QString name(NameKind kind, int id) const override;
     QStringList names(NameKind kind) const override;
+    int resolveAuto(const QString &folded) const override;
+    bool isAutoTag(int tagId) const override;
+    QStringList autoNames() const override;
 
 private:
     struct Table {
@@ -94,6 +116,7 @@ private:
     };
     const Table &table(NameKind kind) const { return m_tables[int(kind)]; }
     Table m_tables[4];
+    Table m_autoTags;
 };
 
 // --- The AST ----------------------------------------------------------------
@@ -197,10 +220,11 @@ struct Token {
     Kind kind = Unknown;
     Span span;
     bool negated = false;  // a `-` immediately before it (Tag, Predicate, Open, Unknown)
-    int id = -1;           // Tag: tag id; Predicate album:/cat:: the album/category id
-    NameKind nameKind = NameKind::Tag; // Predicate album:/cat:: Album, SmartAlbum or Category
+    int id = -1;           // Tag: tag id; Predicate album:/cat:: the album/category id;
+                           // Predicate is:<auto>: the automatic tag id (-1 for fav/untagged)
+    NameKind nameKind = NameKind::Tag; // Predicate album:/cat:: Album, SmartAlbum or Category; else Tag
     QString name;          // Tag: canonical name; Predicate: the key (is/album/cat); Unknown: the raw text
-    QString value;         // Predicate: fav/untagged, or the resolved album/category name
+    QString value;         // Predicate: fav/untagged, an automatic tag's name, or the resolved album/category name
 };
 QVector<Token> tokenize(const QString &text, const Vocabulary &vocab);
 
@@ -227,6 +251,9 @@ struct EvalContext {
     QSet<int> albumTagIds;
     // tag id -> category id, for categorized tags only (cat:<name>).
     QHash<int, int> tagCategory;
+    // Every automatic tag id: like albumTagIds, they don't count as
+    // user-visible for is:untagged.
+    QSet<int> autoTagIds;
 };
 
 // True when a photo carrying exactly `photoTags` satisfies `root`. A Missing

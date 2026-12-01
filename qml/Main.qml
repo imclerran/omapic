@@ -2304,6 +2304,7 @@ ApplicationWindow {
                             filePath: model.filePath
                             isVideo: model.isVideo === true
                             tagCount: model.tags.length
+                            orientation: model.orientation || ""
                             favorite: model.favorite === true
                             selected: win.selectedIds.indexOf(model.id) !== -1
                             onClicked: (modifiers) => win.handleClick(index, model.id, modifiers)

@@ -5,9 +5,11 @@
 #include "libraryworker.h"
 
 #include <QDateTime>
+#include <QFile>
 #include <QFileInfo>
 #include <QHash>
 #include <QSet>
+#include <QSize>
 
 #include "mediascan.h"
 #include "photo.h"
@@ -85,11 +87,40 @@ void LibraryWorker::runMigration()
         }
     }
 
-    // Only the hash and capture-time backfills touch what the gallery shows
-    // (duplicate collapse and timeline grouping). backfillContentTags only seeds
-    // the hash-keyed archive, which no visible row reads, so a steady-state launch
-    // where both backlogs are empty changed nothing and needs no model reload.
-    emit migrationFinished(total > 0 || takenTotal > 0);
+    // Backfill the display size (and so the automatic tags) for rows that
+    // predate the width/height columns. Idempotent: only NULL rows are revisited;
+    // an unreadable file is stored as 0x0 and retried by rescan instead.
+    const QVector<QPair<int, QString>> dimsTodo = m_db.photosMissingDimensions();
+    const int dimsTotal = dimsTodo.size();
+    if (dimsTotal > 0) {
+        emit progress(tr("Preparing library…"), 0, dimsTotal);
+        const int dimsStep = qMax(1, dimsTotal / 100);
+        // Each row is several writes (tag relinks, then the size); batch them so
+        // a large legacy library isn't one fsync per statement.
+        constexpr int kDimsBatch = 200;
+        int done = 0;
+        m_db.beginTransaction();
+        for (const auto &pr : dimsTodo) {
+            const QSize sz = readDisplaySize(pr.second, isVideoPath(pr.second));
+            m_db.setPhotoDimensions(pr.first, sz.isValid() ? sz.width() : 0,
+                                    sz.isValid() ? sz.height() : 0);
+            ++done;
+            if (done % kDimsBatch == 0) {
+                m_db.commitTransaction();
+                m_db.beginTransaction();
+            }
+            if (done % dimsStep == 0 || done == dimsTotal)
+                emit progress(tr("Preparing library…"), done, dimsTotal);
+        }
+        m_db.commitTransaction();
+    }
+
+    // Only the hash, capture-time and dimension backfills touch what the gallery
+    // shows (duplicate collapse, timeline grouping, automatic tags).
+    // backfillContentTags only seeds the hash-keyed archive, which no visible row
+    // reads, so a steady-state launch where every backlog is empty changed nothing
+    // and needs no model reload.
+    emit migrationFinished(total > 0 || takenTotal > 0 || dimsTotal > 0);
 }
 
 void LibraryWorker::resampleHashes()
@@ -143,6 +174,7 @@ void LibraryWorker::importDirectory(const QString &root)
         const ImportMetadata meta = readImportMetadata(file, isVideoPath(file));
         const int id = m_db.insertPhoto(file, hash, meta.takenAt, fe.mtime, fe.size);
         if (id >= 0) {
+            m_db.setPhotoDimensions(id, meta.width, meta.height); // and the automatic tags
             m_db.applyContentTags(id, hash); // reattach any archived tags for this content
             const qint64 sidecarMtime = applyImportedTags(id, file, hash, meta);
             if (sidecarMtime > 0)
@@ -253,6 +285,7 @@ void LibraryWorker::rescan(int retentionDays)
             const ImportMetadata meta = readImportMetadata(p, isVideoPath(p));
             const int id = m_db.insertPhoto(p, hash, meta.takenAt, fe.mtime, fe.size);
             if (id >= 0) {
+                m_db.setPhotoDimensions(id, meta.width, meta.height); // and the automatic tags
                 m_db.applyContentTags(id, hash);
                 const qint64 sidecarMtime = applyImportedTags(id, p, hash, meta);
                 if (sidecarMtime > 0)
@@ -282,6 +315,10 @@ void LibraryWorker::rescan(int retentionDays)
                 m_db.supersedeHash(r.hash, newHash); // carry archived tags forward
                 m_db.setPhotoHash(r.id, newHash);
                 m_db.applyContentTags(r.id, newHash);
+                // An edit (a crop or rotation) can change the orientation.
+                const QSize sz = readDisplaySize(r.path, isVideoPath(r.path));
+                m_db.setPhotoDimensions(r.id, sz.isValid() ? sz.width() : 0,
+                                        sz.isValid() ? sz.height() : 0);
                 changed = true; // in-place edit may have re-keyed this photo's tags
             }
             m_db.setPhotoFileStats(r.id, fe.mtime, fe.size);
@@ -298,6 +335,19 @@ void LibraryWorker::rescan(int retentionDays)
                 m_db.setSidecarWrittenAt(r.id, sideMtime);
                 changed = true; // an external sidecar's keywords were imported
             }
+        }
+    }
+
+    // Retry files whose size couldn't be read before (e.g. still being written,
+    // or a video before ffprobe was installed): once readable, they gain their
+    // orientation tag.
+    for (const auto &pr : m_db.photosWithUnreadableDimensions()) {
+        if (!QFile::exists(pr.second))
+            continue;
+        const QSize sz = readDisplaySize(pr.second, isVideoPath(pr.second));
+        if (sz.isValid()) {
+            m_db.setPhotoDimensions(pr.first, sz.width(), sz.height());
+            changed = true; // an orientation tag appeared
         }
     }
 

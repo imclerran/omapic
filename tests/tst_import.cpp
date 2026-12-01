@@ -12,6 +12,11 @@
 #include <QDir>
 #include <QFile>
 #include <QImage>
+#include <QImageReader>
+#include <QImageWriter>
+#include <QProcess>
+#include <QSize>
+#include <QStandardPaths>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QStringList>
@@ -46,6 +51,13 @@ private slots:
     void rescanPrunesOldRemovedTags();
     void rescanReportsWhetherAnythingChanged();
     void migrationReportsWhetherAnythingChanged();
+    void readDisplaySizeOfPlainImage();
+    void orientedSizeSwapsForRotatedExif();
+    void readDisplaySizeHonoursVideoRotation();
+    void importAssignsAutoTags();
+    void inPlaceEditRecomputesAutoTags();
+    void migrationBackfillsDimensions();
+    void rescanRetriesUnreadableDimensions();
 
 private:
     QString pics() const { return m_dir->filePath(QStringLiteral("pics")); }
@@ -55,6 +67,8 @@ private:
     int importAndId(const QString &path);
     // Tag names on the photo at `path`, read through a fresh verify connection.
     QStringList tagsOf(const QString &path);
+    // Display names of the photo's automatic tags (photo/video, orientation).
+    QStringList autoTagsOf(const QString &path);
     // Names of the user categories in the library.
     QStringList categoryNames();
 
@@ -119,6 +133,24 @@ QStringList TestImport::tagsOf(const QString &path)
         }
     }
     QSqlDatabase::removeDatabase(QStringLiteral("verify"));
+    return names;
+}
+
+QStringList TestImport::autoTagsOf(const QString &path)
+{
+    QStringList names;
+    {
+        Database db;
+        if (db.open(dbFile(), QStringLiteral("verify_auto"))) {
+            for (const Photo &p : db.loadPhotos()) {
+                if (p.path == path) {
+                    names = p.autoTagNames;
+                    break;
+                }
+            }
+        }
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("verify_auto"));
     return names;
 }
 
@@ -499,6 +531,119 @@ void TestImport::migrationReportsWhetherAnythingChanged()
     m_worker->runMigration();
     QCOMPARE(spy.count(), 1);
     QCOMPARE(spy.takeFirst().at(0).toBool(), true);
+}
+
+void TestImport::readDisplaySizeOfPlainImage()
+{
+    const QString p = pics() + QStringLiteral("/wide.png");
+    QImage img(40, 20, QImage::Format_RGB32); img.fill(Qt::red); QVERIFY(img.save(p, "PNG"));
+    QCOMPARE(readDisplaySize(p, false), QSize(40, 20));
+    const ImportMetadata meta = readImportMetadata(p, false);
+    QCOMPARE(meta.width, 40); QCOMPARE(meta.height, 20);
+    QVERIFY(!readDisplaySize(pics() + QStringLiteral("/missing.png"), false).isValid());
+    writeFile(pics() + QStringLiteral("/junk.jpg"), "not an image");
+    QVERIFY(!readDisplaySize(pics() + QStringLiteral("/junk.jpg"), false).isValid());
+}
+
+void TestImport::orientedSizeSwapsForRotatedExif()
+{
+    if (!QImageWriter::supportedImageFormats().contains("jpeg"))
+        QSKIP("no JPEG writer");
+    const QString p = pics() + QStringLiteral("/rotated.jpg");
+    QImage img(40, 20, QImage::Format_RGB32); img.fill(Qt::blue); QVERIFY(img.save(p, "JPEG"));
+    try {
+        auto image = Exiv2::ImageFactory::open(p.toStdString());
+        image->readMetadata();
+        Exiv2::ExifData exif = image->exifData();
+        exif["Exif.Image.Orientation"] = uint16_t(6); // rotate 90 deg CW on display
+        image->setExifData(exif);
+        image->writeMetadata();
+    } catch (const std::exception &e) { QFAIL(e.what()); }
+    QCOMPARE(readDisplaySize(p, false), QSize(20, 40));
+    // The measured size must match what the display path actually decodes, so
+    // a handler that rotates on its own is never swapped a second time.
+    QImageReader full(p);
+    full.setAutoTransform(true);
+    QCOMPARE(readDisplaySize(p, false), full.read().size());
+    const ImportMetadata meta = readImportMetadata(p, false);
+    QCOMPARE(meta.width, 20); QCOMPARE(meta.height, 40);
+    QCOMPARE(readPhotoMetadata(p, false).dimensions, QStringLiteral("20 × 40"));
+}
+
+void TestImport::readDisplaySizeHonoursVideoRotation()
+{
+    if (QStandardPaths::findExecutable(QStringLiteral("ffmpeg")).isEmpty()
+        || QStandardPaths::findExecutable(QStringLiteral("ffprobe")).isEmpty())
+        QSKIP("ffmpeg/ffprobe not installed");
+    const QString plain = pics() + QStringLiteral("/plain.mp4"), rotated = pics() + QStringLiteral("/rotated.mp4");
+    auto ffmpeg = [](const QStringList &args) {
+        QProcess p;
+        p.start(QStringLiteral("ffmpeg"), QStringList{QStringLiteral("-v"), QStringLiteral("error"), QStringLiteral("-y")} + args);
+        return p.waitForFinished(20000) && p.exitCode() == 0;
+    };
+    QVERIFY(ffmpeg({QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+                    QStringLiteral("color=c=red:s=64x32:d=0.2"), QStringLiteral("-pix_fmt"),
+                    QStringLiteral("yuv420p"), plain}));
+    // Remux with a display-matrix rotation (modern ffmpeg no longer writes the
+    // old `rotate` tag); the reader accepts either form.
+    QVERIFY(ffmpeg({QStringLiteral("-display_rotation"), QStringLiteral("90"), QStringLiteral("-i"), plain,
+                    QStringLiteral("-c"), QStringLiteral("copy"), rotated}));
+    QCOMPARE(readDisplaySize(plain, true), QSize(64, 32));
+    QCOMPARE(readDisplaySize(rotated, true), QSize(32, 64)); // rotated 90 deg: shown tall
+}
+
+void TestImport::importAssignsAutoTags()
+{
+    const QString wide = pics() + QStringLiteral("/wide.png"), tall = pics() + QStringLiteral("/tall.png"), sq = pics() + QStringLiteral("/sq.png");
+    { QImage i(40, 20, QImage::Format_RGB32); i.fill(Qt::red); QVERIFY(i.save(wide, "PNG")); }
+    { QImage i(20, 40, QImage::Format_RGB32); i.fill(Qt::red); QVERIFY(i.save(tall, "PNG")); }
+    { QImage i(30, 30, QImage::Format_RGB32); i.fill(Qt::red); QVERIFY(i.save(sq, "PNG")); }
+    m_worker->importDirectory(pics());
+    QCOMPARE(autoTagsOf(wide), (QStringList{QStringLiteral("photo"), QStringLiteral("landscape")}));
+    QCOMPARE(autoTagsOf(tall), (QStringList{QStringLiteral("photo"), QStringLiteral("portrait")}));
+    QCOMPARE(autoTagsOf(sq), (QStringList{QStringLiteral("photo"), QStringLiteral("square")}));
+    QVERIFY(tagsOf(wide).isEmpty()); // user tag list untouched
+}
+
+void TestImport::inPlaceEditRecomputesAutoTags()
+{
+    const QString p = pics() + QStringLiteral("/edit.png");
+    { QImage i(40, 20, QImage::Format_RGB32); i.fill(Qt::red); QVERIFY(i.save(p, "PNG")); }
+    m_worker->importDirectory(pics());
+    QCOMPARE(autoTagsOf(p), (QStringList{QStringLiteral("photo"), QStringLiteral("landscape")}));
+    QTest::qSleep(1100); // a distinct mtime second
+    { QImage i(20, 40, QImage::Format_RGB32); i.fill(Qt::green); QVERIFY(i.save(p, "PNG")); } // different bytes and size
+    m_worker->rescan(0);
+    QCOMPARE(autoTagsOf(p), (QStringList{QStringLiteral("photo"), QStringLiteral("portrait")}));
+}
+
+void TestImport::migrationBackfillsDimensions()
+{
+    const QString tall = pics() + QStringLiteral("/tall.png");
+    { QImage i(20, 40, QImage::Format_RGB32); i.fill(Qt::red); QVERIFY(i.save(tall, "PNG")); }
+    { Database db; QVERIFY(db.open(dbFile(), QStringLiteral("mig"))); QVERIFY(db.insertPhoto(tall, QStringLiteral("H")) > 0); }
+    QSqlDatabase::removeDatabase(QStringLiteral("mig"));
+    QSignalSpy spy(m_worker, &LibraryWorker::migrationFinished);
+    m_worker->runMigration();
+    QCOMPARE(spy.takeFirst().at(0).toBool(), true);
+    QCOMPARE(autoTagsOf(tall), (QStringList{QStringLiteral("photo"), QStringLiteral("portrait")}));
+    m_worker->runMigration(); // nothing left: no change reported
+    QCOMPARE(spy.takeFirst().at(0).toBool(), false);
+}
+
+void TestImport::rescanRetriesUnreadableDimensions()
+{
+    const QString p = pics() + QStringLiteral("/late.png");
+    { QImage i(20, 40, QImage::Format_RGB32); i.fill(Qt::red); QVERIFY(i.save(p, "PNG")); }
+    m_worker->importDirectory(pics());
+    { Database db; QVERIFY(db.open(dbFile(), QStringLiteral("zero"))); // pretend it was unreadable at import
+      for (const Photo &ph : db.loadPhotos()) if (ph.path == p) db.setPhotoDimensions(ph.id, 0, 0); }
+    QSqlDatabase::removeDatabase(QStringLiteral("zero"));
+    QCOMPARE(autoTagsOf(p), QStringList{QStringLiteral("photo")});
+    QSignalSpy spy(m_worker, &LibraryWorker::rescanFinished);
+    m_worker->rescan(0);
+    QCOMPARE(spy.takeFirst().at(0).toBool(), true);
+    QCOMPARE(autoTagsOf(p), (QStringList{QStringLiteral("photo"), QStringLiteral("portrait")}));
 }
 
 QTEST_GUILESS_MAIN(TestImport)

@@ -24,6 +24,7 @@
 #include <QTextStream>
 #include <QUrl>
 
+#include "autotags.h"
 #include "cli.h"
 #include "database.h"
 
@@ -55,6 +56,7 @@ private slots:
     void listCommands();
     void listCommandCounts();
     void listCommandJson();
+    void predicatesCommand();
     void libraryChoice();
     void libraryOpenFailures();
     void completionCommand();
@@ -169,8 +171,10 @@ void TestCli::seedLibrary()
             db.linkPhotoTag(id, t);
         if (r.fav)
             db.linkPhotoTag(id, db.favoritesTagId());
-        if (QString::fromLatin1(r.rel) == QStringLiteral("on/a.jpg"))
+        if (QString::fromLatin1(r.rel) == QStringLiteral("on/a.jpg")) {
             db.linkPhotoTag(id, m_trip);
+            db.setPhotoDimensions(id, 4000, 3000); // automatic tags: photo + landscape
+        }
     }
     QVERIFY(db.createSmartAlbum(QStringLiteral("Beachy"), {m_beach, m_sunset}, true) > 0);
     db = Database(); // drop the connection before removing it
@@ -395,6 +399,7 @@ void TestCli::queryOutputShapes()
     QCOMPARE(a.value(QStringLiteral("favorite")).toBool(), true);
     QCOMPARE(a.value(QStringLiteral("video")).toBool(), false);
     QCOMPARE(a.value(QStringLiteral("tags")).toArray(), QJsonArray{QStringLiteral("beach")}); // album tags hidden
+    QCOMPARE(a.value(QStringLiteral("auto")).toArray(), (QJsonArray{QStringLiteral("photo"), QStringLiteral("landscape")}));
     // takenAt is UTC with a Z suffix (a.jpg was taken 3000 s into 1970).
     QCOMPARE(a.value(QStringLiteral("takenAt")).toString(), QStringLiteral("1970-01-01T00:50:00Z"));
     const QJsonObject b = arr.last().toObject();
@@ -544,6 +549,7 @@ void TestCli::listCommands()
     QCOMPARE(run({QStringLiteral("tags")}, &out), cli::kExitMatches);
     // Canonical tag names only (no alias, no album tags), case-insensitive order.
     QCOMPARE(out, QStringLiteral("beach\nParis\npeople\nsunset\n"));
+    QVERIFY(!out.contains(QStringLiteral("landscape"))); // automatic tags are not user vocabulary
     QCOMPARE(run({QStringLiteral("albums")}, &out), cli::kExitMatches);
     QCOMPARE(out, QStringLiteral("Beachy\nFavorites\nTrip\n"));
     QCOMPARE(run({QStringLiteral("categories")}, &out), cli::kExitMatches);
@@ -626,6 +632,39 @@ void TestCli::listCommandJson()
     const QJsonArray cats = QJsonDocument::fromJson(out.toUtf8()).array();
     QCOMPARE(cats.size(), 1);
     QCOMPARE(cats.first().toObject(), (QJsonObject{{QStringLiteral("name"), QStringLiteral("Place")}, {QStringLiteral("count"), 1}}));
+}
+
+void TestCli::predicatesCommand()
+{
+    QString out, err;
+    // The predicate keys, without touching any library.
+    QCOMPARE(runRaw({QStringLiteral("predicates")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("album:\ncat:\nis:\n"));
+    QVERIFY(err.isEmpty());
+    QVERIFY(!QFile::exists(dbPath()));
+    // With `is`: the closed set of is: values, fav and untagged first, then every
+    // automatic tag in its fixed order. --tsv adds a description.
+    QCOMPARE(runRaw({QStringLiteral("predicates"), QStringLiteral("is")}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("is:fav\nis:untagged\nis:photo\nis:video\nis:portrait\nis:landscape\nis:square\n"));
+    QCOMPARE(runRaw({QStringLiteral("predicates"), QStringLiteral("is"), QStringLiteral("--tsv")}, &out), cli::kExitMatches);
+    QVERIFY2(out.startsWith(QStringLiteral("is:fav\tin Favorites\nis:untagged\thas no tags\n")), qPrintable(out));
+    for (autotags::Kind k : autotags::all())
+        QVERIFY2(out.contains(QStringLiteral("is:%1\t").arg(autotags::displayName(k))), qPrintable(out));
+    // The keys' descriptions: the is: row lists its values.
+    QCOMPARE(runRaw({QStringLiteral("predicates"), QStringLiteral("--tsv")}, &out), cli::kExitMatches);
+    QVERIFY2(out.contains(QStringLiteral("is:\tis:fav, is:untagged, is:photo, is:video, is:portrait, is:landscape, is:square\n")), qPrintable(out));
+    QVERIFY(out.contains(QStringLiteral("album:\tin an album\n")));
+    // The completion scripts pass --library along with every list; it is accepted and ignored.
+    QCOMPARE(run({QStringLiteral("predicates"), QStringLiteral("is")}, &out), cli::kExitMatches);
+    QVERIFY(out.startsWith(QStringLiteral("is:fav\n")));
+    // Only is: has a closed value set; other arguments and the counting shapes are usage errors.
+    QVERIFY(!cli::parse({QStringLiteral("predicates"), QStringLiteral("album")}).error.isEmpty());
+    QVERIFY(!cli::parse({QStringLiteral("predicates"), QStringLiteral("is"), QStringLiteral("fav")}).error.isEmpty());
+    QVERIFY(!cli::parse({QStringLiteral("predicates"), QStringLiteral("--json")}).error.isEmpty());
+    QVERIFY(!cli::parse({QStringLiteral("predicates"), QStringLiteral("--counts")}).error.isEmpty());
+    QVERIFY(cli::isHeadless(cli::Command::Predicates));
+    QCOMPARE(runRaw({QStringLiteral("predicates"), QStringLiteral("--help")}, &out), cli::kExitMatches);
+    QVERIFY(out.contains(QStringLiteral("Usage: omapic predicates")));
 }
 
 void TestCli::libraryChoice()
@@ -817,8 +856,11 @@ void TestCli::completionCommand()
         for (const QString &word : {QStringLiteral("query"), QStringLiteral("slideshow"), QStringLiteral("completion"),
                                     QStringLiteral("include-disabled"), QStringLiteral("loop-videos"),
                                     QStringLiteral("library"), QStringLiteral("tsv"), QStringLiteral("album:"),
-                                    QStringLiteral("cat:"), QStringLiteral("is:untagged"), QStringLiteral("date")})
+                                    QStringLiteral("cat:"), QStringLiteral("predicates"), QStringLiteral("date")})
             QVERIFY2(script.contains(word), qPrintable(shell + QStringLiteral(" lacks ") + word));
+        // The is: values are fetched from `omapic predicates is` as you type, never
+        // baked into the script, so an installed script can't go stale on them.
+        QVERIFY2(!script.contains(QStringLiteral("is:untagged")), qPrintable(shell + QStringLiteral(" bakes in is: values")));
     }
 }
 
@@ -870,6 +912,13 @@ void TestCli::completionBashCompletesInsideQuotes()
              QStringList{QStringLiteral("sunset\"")});
     QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("'sun")}),
              QStringList{QStringLiteral("sunset'")});
+    // Predicates come from `omapic predicates` live: the is: values after `is:`,
+    // the keys beside the tag names otherwise.
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("is:po")}),
+             QStringList{QStringLiteral("is:portrait")});
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("is:")}).size(), 7);
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("al")}),
+             QStringList{QStringLiteral("album:")});
     // A NOT or a predicate key before the quote stays on the line, outside it.
     QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("-\"peo")}),
              QStringList{QStringLiteral("people\"")});

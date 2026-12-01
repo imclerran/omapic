@@ -68,7 +68,10 @@ Item {
     }
     Connections {
         target: av.library ? av.library.filtered : null
-        function onCountChanged() { av.applyPhotoCount() }
+        // Coalesce a burst of count changes into one rebuild (see FolderView):
+        // a filter change arrives as one signal per contiguous row range, and
+        // each `photoCount` change rebuilds every delegate in the grid.
+        function onCountChanged() { Qt.callLater(av.applyPhotoCount) }
     }
     onLibraryChanged: applyPhotoCount()
     Component.onCompleted: applyPhotoCount()
@@ -257,6 +260,7 @@ Item {
                         filePath: cell.photo ? cell.photo.filePath : ""
                         isVideo: cell.photo ? (cell.photo.isVideo === true) : false
                         tagCount: cell.photo ? cell.photo.tagCount : 0
+                        orientation: cell.photo ? (cell.photo.orientation || "") : ""
                         favorite: cell.photo ? (cell.photo.favorite === true) : false
                         selected: cell.photo ? (av.selectedIds.indexOf(cell.photo.id) !== -1) : false
                         onClicked: (modifiers) => { if (cell.photo) av.cellClicked(cell.index, modifiers) }

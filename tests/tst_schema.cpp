@@ -41,6 +41,7 @@ private slots:
     void upgradesToV15AddsTagAliases();
     void normalizesQuotesAndWhitespaceInNames();
     void upgradesToV17ConvertsSmartAlbumsToQueries();
+    void upgradesToV18AddsDimensionsAndAutoTags();
 
 private:
     // Count rows in orphaned_hashes matching `hash` (-1 if the table is absent).
@@ -570,6 +571,37 @@ void TestSchema::upgradesToV17ConvertsSmartAlbumsToQueries()
         QVERIFY(!backupFiles().isEmpty());
     }
     QSqlDatabase::removeDatabase(QStringLiteral("c_v17"));
+}
+
+void TestSchema::upgradesToV18AddsDimensionsAndAutoTags()
+{
+    { Database db; QVERIFY(db.open(dbPath(), QStringLiteral("c_v18_seed"))); }
+    QSqlDatabase::removeDatabase(QStringLiteral("c_v18_seed"));
+    execRaw(dbPath(), QStringLiteral(
+        "ALTER TABLE photos DROP COLUMN width; ALTER TABLE photos DROP COLUMN height;"
+        "DELETE FROM tags WHERE name LIKE '\\_auto:%' ESCAPE '\\';"
+        "DELETE FROM tag_categories WHERE name = '_system:Automatic';"
+        "INSERT INTO photos(path, added_at) VALUES ('/p/old.jpg', 1);"
+        "PRAGMA user_version = 17;"));
+    for (int pass = 0; pass < 2; ++pass) { // second open: idempotent
+        {
+            Database db;
+            QVERIFY(db.open(dbPath(), QStringLiteral("c_v18")));
+            QCOMPARE(readUserVersion(dbPath()), 18);
+            QVERIFY(db.autoCategoryId() > 0);
+            QCOMPARE(db.autoTagIds().size(), 5);
+            QVERIFY(db.isAutoTag(db.autoTagId(autotags::Kind::Square)));
+            QVERIFY(!db.isAutoTag(db.favoritesTagId()));
+            QCOMPARE(db.photosMissingDimensions().size(), 1); // the legacy row awaits the backfill
+            QSqlQuery q(QSqlDatabase::database(QStringLiteral("c_v18")));
+            q.exec(QStringLiteral("SELECT COUNT(*) FROM tags WHERE name LIKE '\\_auto:%' ESCAPE '\\'"));
+            QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 5);
+            q.exec(QStringLiteral("SELECT system FROM tag_categories WHERE name = '_system:Automatic'"));
+            QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 1);
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("c_v18"));
+    }
+    QVERIFY(backupFiles().isEmpty()); // additive: no backup written
 }
 
 QTEST_GUILESS_MAIN(TestSchema)

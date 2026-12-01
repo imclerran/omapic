@@ -30,6 +30,7 @@ private slots:
     void cleanup();
 
     void matchAllRequiresEveryTag();
+    void matchAllCombinesAutoAndUserTags();
     void matchAnyAcceptsOneTag();
     void searchMatchesNameAndTagFolded();
     void searchMatchesTagAliases();
@@ -132,6 +133,34 @@ void TestPhotoFilterModel::matchAllRequiresEveryTag()
 
     m_proxy->setMatchAll(true);
     m_proxy->setSelectedTagIds({dog, park});
+    QCOMPARE(m_proxy->count(), 1);
+    QCOMPARE(proxyIds(), QList<int>{11}); // only the photo carrying both
+}
+
+void TestPhotoFilterModel::matchAllCombinesAutoAndUserTags()
+{
+    // An automatic tag is a real tag id on the photo, so it combines with a user
+    // tag under match-all like any other: only the portrait dog passes.
+    const int dog = 1, portrait = 90, landscape = 91;
+    auto withAuto = [](Photo p, const QString &autoName) {
+        p.autoTagNames = {QStringLiteral("photo"), autoName};
+        return p;
+    };
+    QVector<Photo> photos{
+        withAuto(makePhoto(10, QStringLiteral("/p/a.jpg"), QStringLiteral("a.jpg"), {dog, landscape},
+                           {QStringLiteral("dog")}), QStringLiteral("landscape")),
+        withAuto(makePhoto(11, QStringLiteral("/p/b.jpg"), QStringLiteral("b.jpg"), {dog, portrait},
+                           {QStringLiteral("dog")}), QStringLiteral("portrait")),
+        withAuto(makePhoto(12, QStringLiteral("/p/c.jpg"), QStringLiteral("c.jpg"), {portrait}),
+                 QStringLiteral("portrait")),
+    };
+    m_source->setPhotos(photos);
+    oql::EvalContext ctx;
+    ctx.autoTagIds = {portrait, landscape};
+    m_proxy->setEvalContext(ctx);
+
+    m_proxy->setMatchAll(true);
+    m_proxy->setSelectedTagIds({portrait, dog});
     QCOMPARE(m_proxy->count(), 1);
     QCOMPARE(proxyIds(), QList<int>{11}); // only the photo carrying both
 }
@@ -432,18 +461,19 @@ void TestPhotoFilterModel::albumModeEvaluatesFullQueries()
 {
     // The gate is the OQL evaluator, so a smart album can use the whole language:
     // negation, categories (via the eval context), favorites and untagged.
-    const int beach = 1, people = 2, paris = 3, fav = 50, trip = 60;
+    const int beach = 1, people = 2, paris = 3, fav = 50, trip = 60, autoPhoto = 90;
     m_source->setPhotos({
         makePhoto(1, QStringLiteral("/p/a.jpg"), QStringLiteral("a.jpg"), {beach}),
         makePhoto(2, QStringLiteral("/p/b.jpg"), QStringLiteral("b.jpg"), {beach, people}),
         makePhoto(3, QStringLiteral("/p/c.jpg"), QStringLiteral("c.jpg"), {paris, fav}),
-        makePhoto(4, QStringLiteral("/p/d.jpg"), QStringLiteral("d.jpg"), {trip}),
+        makePhoto(4, QStringLiteral("/p/d.jpg"), QStringLiteral("d.jpg"), {trip, autoPhoto}),
         makePhoto(5, QStringLiteral("/p/e.jpg"), QStringLiteral("e.jpg"), {}),
     });
     oql::EvalContext ctx;
     ctx.favoritesTagId = fav;
     ctx.albumTagIds = {fav, trip};
     ctx.tagCategory = {{paris, 7}};
+    ctx.autoTagIds = {autoPhoto}; // automatic tags don't make a photo tagged either
     m_proxy->setEvalContext(ctx);
     m_proxy->setAlbumQueryResolver([&](int id) -> oql::Node {
         switch (id) {
