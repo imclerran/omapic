@@ -45,7 +45,10 @@ Rectangle {
     property var suggestionTags: []
     readonly property var aliasList: root.library ? root.library.tagAliases : []
     readonly property var implicationList: root.library ? root.library.tagImplications : []
-    readonly property var appliedLower: root.chips.map(function (t) { return t.name.toLowerCase() })
+    // User tags only: an automatic name ("landscape") must not hide, grey out or
+    // disable a same-named user tag.
+    readonly property var appliedLower: root.chips.filter(function (t) { return t.automatic !== true })
+                                                  .map(function (t) { return t.name.toLowerCase() })
     readonly property var recent: root.session ? root.session.recentTags : []
     // Lower-cased names of the tags active for the enabled library roots (the same
     // set the autocomplete offers), so the recent list can be narrowed to them.

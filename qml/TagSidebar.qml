@@ -74,12 +74,6 @@ Rectangle {
         return c
     }
 
-    // How many user tag chips match the search text; automatic chips don't count
-    // toward the empty state.
-    function matchCount(q) {
-        return root.chipCount(q, false)
-    }
-
     component TagChip: Rectangle {
         id: chip
         required property int index

@@ -92,7 +92,9 @@ Rectangle {
                          automatic: t.automatic === true,
                          colorSlot: t.colorSlot, categoryName: t.categoryName }
             })
-            appliedLower = ct.map(function (t) { return t.name.toLowerCase() })
+            // Automatic names ("landscape") never hide a same-named user tag.
+            appliedLower = ct.filter(function (t) { return t.automatic !== true })
+                             .map(function (t) { return t.name.toLowerCase() })
         } else {
             // An automatic tag can't be applied to the rest of a selection, so it
             // shows only when every selected photo has it — never as a partial.
@@ -104,8 +106,8 @@ Rectangle {
                          automatic: t.automatic === true,
                          colorSlot: t.colorSlot, categoryName: t.categoryName }
             })
-            // Only hide tags already on every selected photo.
-            appliedLower = ct.filter(function (t) { return t.count === n })
+            // Only hide user tags already on every selected photo.
+            appliedLower = ct.filter(function (t) { return t.count === n && t.automatic !== true })
                              .map(function (t) { return t.name.toLowerCase() })
         }
     }
