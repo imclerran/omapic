@@ -25,14 +25,45 @@ PhotoFilterModel::PhotoFilterModel(QObject *parent)
     connect(this, &QAbstractItemModel::layoutChanged, this, &PhotoFilterModel::countChanged);
 }
 
-void PhotoFilterModel::invalidateRowFilter()
+void PhotoFilterModel::invalidateRowFilter(bool coalesceBroad)
 {
+    if (coalesceBroad && estimateFilterChangeRanges(kBroadFilterRanges) > kBroadFilterRanges) {
+        invalidate(); // one layoutChanged: the mapping is rebuilt and re-sorted
+        return;
+    }
 #if QT_VERSION >= QT_VERSION_CHECK(6, 11, 0)
     beginFilterChange();
     endFilterChange(QSortFilterProxyModel::Direction::Rows);
 #else
     invalidateFilter();
 #endif
+}
+
+int PhotoFilterModel::estimateFilterChangeRanges(int limit) const
+{
+    const QAbstractItemModel *src = sourceModel();
+    if (!src)
+        return 0;
+    int ranges = 0;
+    // Runs of shown rows that the new filter hides, walked in proxy order (the
+    // order their removal would be announced in).
+    bool hiding = false;
+    const int shown = rowCount();
+    for (int row = 0; row < shown && ranges <= limit; ++row) {
+        const bool keep = filterAcceptsRow(mapToSource(index(row, 0)).row(), QModelIndex());
+        if (!keep && !hiding)
+            ++ranges;
+        hiding = !keep;
+    }
+    // Hidden rows the new filter shows, one range each.
+    const int total = src->rowCount();
+    for (int srcRow = 0; srcRow < total && ranges <= limit; ++srcRow) {
+        if (mapFromSource(src->index(srcRow, 0)).isValid())
+            continue; // already shown
+        if (filterAcceptsRow(srcRow, QModelIndex()))
+            ++ranges;
+    }
+    return ranges;
 }
 
 QList<int> PhotoFilterModel::selectedTagIds() const
@@ -47,7 +78,7 @@ void PhotoFilterModel::setSelectedTagIds(const QList<int> &ids)
         return;
     m_selected = next;
     m_selectedQuery = oql::fromTagSet(ids, m_matchAll);
-    invalidateRowFilter();
+    invalidateRowFilter(/*coalesceBroad=*/true);
     emit selectedTagIdsChanged();
     emit countChanged();
 }
@@ -58,7 +89,7 @@ void PhotoFilterModel::setMatchAll(bool on)
         return;
     m_matchAll = on;
     m_selectedQuery = oql::fromTagSet(selectedTagIds(), m_matchAll);
-    invalidateRowFilter();
+    invalidateRowFilter(/*coalesceBroad=*/true);
     emit matchAllChanged();
     emit countChanged();
 }
@@ -72,7 +103,7 @@ void PhotoFilterModel::setSearchText(const QString &text)
     // Pre-fold once so the per-row match is a plain folded substring test, and so
     // typing unaccented text ("cafe") matches accented names ("café").
     m_searchFolded = foldText(trimmed);
-    invalidateRowFilter();
+    invalidateRowFilter(/*coalesceBroad=*/true);
     emit searchTextChanged();
     emit countChanged();
 }
@@ -206,7 +237,7 @@ void PhotoFilterModel::clearAdvancedQuery()
         return;
     m_advancedActive = false;
     m_advanced = oql::Node();
-    invalidateRowFilter();
+    invalidateRowFilter(/*coalesceBroad=*/true);
     emit countChanged();
 }
 

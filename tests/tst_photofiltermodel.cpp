@@ -38,6 +38,16 @@ private slots:
     void naturalSortOrder();
     void containsIdTracksVisibility();
 
+    // How a filter change is announced: a few rows flipping keeps the per-range
+    // row signals (the grid stays in place); a sweeping change (hundreds of
+    // ranges) is announced once, as a layout change, so views rebuild once.
+    void narrowFilterChangeKeepsRowSignals();
+    void broadFilterChangeCoalescesIntoOneLayoutChange();
+    // The album gate's refreshes (its query re-resolved, a new eval context)
+    // run under the user after a tag edit, with no scroll-to-top: they stay on
+    // the row path however many rows flip, so the grid holds its place.
+    void albumQueryRefreshKeepsRowSignals();
+
     // Folder-view directory gate
     void folderModeRootShowsOrphansOnly();
     void folderModeInsideShowsImmediateChildren();
@@ -264,6 +274,107 @@ void TestPhotoFilterModel::naturalSortOrder()
 
     // Numeric-aware: 1 < 2 < 10 < 100, not the lexical 1,10,100,2.
     QCOMPARE(proxyIds(), (QList<int>{3, 2, 1, 4}));
+}
+
+void TestPhotoFilterModel::narrowFilterChangeKeepsRowSignals()
+{
+    QVector<Photo> photos;
+    for (int i = 0; i < 400; ++i)
+        photos.append(makePhoto(i, QStringLiteral("/p/%1.jpg").arg(i, 4, 10, QLatin1Char('0')),
+                                QStringLiteral("%1.jpg").arg(i, 4, 10, QLatin1Char('0'))));
+    photos.append(makePhoto(400, QStringLiteral("/p/zebra.jpg"), QStringLiteral("zebra.jpg")));
+    m_source->setPhotos(photos);
+    QCOMPARE(m_proxy->rowCount(), 401);
+
+    QSignalSpy removed(m_proxy, &QAbstractItemModel::rowsRemoved);
+    QSignalSpy inserted(m_proxy, &QAbstractItemModel::rowsInserted);
+    QSignalSpy layout(m_proxy, &QAbstractItemModel::layoutChanged);
+
+    m_proxy->setSearchText(QStringLiteral("0")); // hides only zebra.jpg
+    QCOMPARE(m_proxy->rowCount(), 400);
+    QCOMPARE(removed.size(), 1);
+    QCOMPARE(layout.size(), 0);
+
+    m_proxy->setSearchText(QString()); // brings the one row back
+    QCOMPARE(m_proxy->rowCount(), 401);
+    QCOMPARE(inserted.size(), 1);
+    QCOMPARE(layout.size(), 0);
+}
+
+void TestPhotoFilterModel::broadFilterChangeCoalescesIntoOneLayoutChange()
+{
+    // Names alternate sea/sky down the (name-sorted) grid, so hiding one of the
+    // two flips every other row: 200 separate ranges if announced row by row.
+    QVector<Photo> photos;
+    for (int i = 0; i < 400; ++i) {
+        const QString name = QStringLiteral("%1-%2.jpg")
+            .arg(i, 4, 10, QLatin1Char('0')).arg(i % 2 ? QStringLiteral("sky") : QStringLiteral("sea"));
+        photos.append(makePhoto(i, QStringLiteral("/p/") + name, name));
+    }
+    m_source->setPhotos(photos);
+    QCOMPARE(m_proxy->rowCount(), 400);
+
+    QSignalSpy removed(m_proxy, &QAbstractItemModel::rowsRemoved);
+    QSignalSpy inserted(m_proxy, &QAbstractItemModel::rowsInserted);
+    QSignalSpy layout(m_proxy, &QAbstractItemModel::layoutChanged);
+    QSignalSpy count(m_proxy, &PhotoFilterModel::countChanged);
+
+    m_proxy->setSearchText(QStringLiteral("sea"));
+    QCOMPARE(m_proxy->rowCount(), 200);
+    QCOMPARE(removed.size(), 0);
+    QCOMPARE(layout.size(), 1);
+    QVERIFY(count.size() >= 1);
+
+    // The order and the id mapping survive the coalesced change.
+    QCOMPARE(m_proxy->idAt(0), 0);
+    QCOMPARE(m_proxy->idAt(1), 2);
+    QCOMPARE(m_proxy->rowOfId(1), -1);
+
+    m_proxy->setSearchText(QString()); // every other row comes back: broad again
+    QCOMPARE(m_proxy->rowCount(), 400);
+    QCOMPARE(inserted.size(), 0);
+    QCOMPARE(layout.size(), 2);
+    QCOMPARE(m_proxy->idAt(1), 1);
+}
+
+void TestPhotoFilterModel::albumQueryRefreshKeepsRowSignals()
+{
+    const int sea = 1, sky = 2;
+    QVector<Photo> photos;
+    for (int i = 0; i < 400; ++i) {
+        const QString name = QStringLiteral("%1.jpg").arg(i, 4, 10, QLatin1Char('0'));
+        photos.append(makePhoto(i, QStringLiteral("/p/") + name, name, {i % 2 ? sky : sea}));
+    }
+    m_source->setPhotos(photos);
+    oql::Node current = oql::Node::tag(sea);
+    m_proxy->setAlbumQueryResolver([&](int) { return current; });
+    m_proxy->applyView(false, PhotoFilterModel::SortByName, true, false, QString(), true, 1001);
+    QCOMPARE(m_proxy->rowCount(), 200);
+
+    QSignalSpy removed(m_proxy, &QAbstractItemModel::rowsRemoved);
+    QSignalSpy inserted(m_proxy, &QAbstractItemModel::rowsInserted);
+    QSignalSpy layout(m_proxy, &QAbstractItemModel::layoutChanged);
+
+    // The album now means the other half: every row flips (the shown block
+    // leaves, 200 rows arrive one sorted insert each — well past the broad
+    // threshold), yet it is announced as row changes, not a layout change.
+    current = oql::Node::tag(sky);
+    m_proxy->refreshAlbumQuery();
+    QCOMPARE(m_proxy->rowCount(), 200);
+    QCOMPARE(m_proxy->idAt(0), 1);
+    QCOMPARE(layout.size(), 0);
+    QVERIFY(removed.size() >= 1);
+    QVERIFY(inserted.size() >= 1);
+
+    // Likewise for a new eval context under a category query.
+    current = oql::Node::category(9);
+    m_proxy->refreshAlbumQuery();
+    QCOMPARE(m_proxy->rowCount(), 0);
+    oql::EvalContext ctx;
+    ctx.tagCategory = {{sea, 9}};
+    m_proxy->setEvalContext(ctx);
+    QCOMPARE(m_proxy->rowCount(), 200);
+    QCOMPARE(layout.size(), 0);
 }
 
 void TestPhotoFilterModel::containsIdTracksVisibility()

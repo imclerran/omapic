@@ -166,9 +166,25 @@ protected:
     bool lessThan(const QModelIndex &left, const QModelIndex &right) const override;
 
 private:
-    // Re-run the row filter. Wraps the begin/endFilterChange API on Qt that has it
-    // (invalidateFilter() is deprecated there), falling back for older Qt.
-    void invalidateRowFilter();
+    // Re-run the row filter. A change is announced row by row (rowsRemoved /
+    // rowsInserted per contiguous range), which keeps the views in place. A
+    // sweeping change — a search that hides every other photo, a tag that
+    // alternates down the grid — would be hundreds of ranges, and a view
+    // relayouts on each; with coalesceBroad, past kBroadFilterRanges it is
+    // announced once instead, as a layout change (one rebuild per view). A
+    // layout change resets the views' scroll, so only the setters whose UI
+    // scrolls the gallery to the top anyway (search, tag selection, match-all,
+    // clearing the free query) ask for it; the album gate's refreshes run under
+    // the user after a tag edit and stay on the row path. The row path wraps
+    // the begin/endFilterChange API on Qt that has it (invalidateFilter() is
+    // deprecated there), falling back for older Qt.
+    void invalidateRowFilter(bool coalesceBroad = false);
+    // An estimate of how many ranges the pending change would be announced as:
+    // the runs of newly hidden rows in proxy order, plus one per newly shown row
+    // (where a sorted insert lands can't be known without sorting, so each
+    // counts as its own range). Stops counting once past the limit.
+    int estimateFilterChangeRanges(int limit) const;
+    static constexpr int kBroadFilterRanges = 64;
 
     // True when the photo passes the folder-view directory gate (always true when
     // folderMode is off). Factored out of filterAcceptsRow for clarity.
