@@ -21,6 +21,9 @@ Item {
     // The automatic orientation tag ("portrait", "landscape", "square"), or ""
     // when the size is unknown.
     property string orientation: ""
+    // Whether the badge shows that orientation: only for cropped (square)
+    // thumbnails, where the shape of the thumbnail can't show it.
+    readonly property bool showOrientation: root.crop && root.orientation !== ""
     property bool favorite: false
 
     signal clicked(int modifiers)
@@ -123,9 +126,11 @@ Item {
             }
         }
 
-        // Badge: the orientation icon and the (user) tag count, "▯ | 🏷 3".
+        // Badge: the orientation icon and the (user) tag count, "▯ | 🏷 3". The
+        // icon only matters when thumbnails are cropped to squares; in fit mode
+        // the thumbnail's own shape already shows the orientation.
         Rectangle {
-            visible: root.orientation !== "" || root.tagCount > 0
+            visible: root.showOrientation || root.tagCount > 0
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             anchors.margins: 8
@@ -144,7 +149,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     name: root.orientation
                     color: "white"
-                    visible: root.orientation !== ""
+                    visible: root.showOrientation
                 }
                 Label {
                     anchors.verticalCenter: parent.verticalCenter
