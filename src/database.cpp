@@ -2913,6 +2913,8 @@ void Database::fillVocabulary(oql::MapVocabulary &vocab)
         while (q.next()) {
             const int id = q.value(0).toInt();
             const QString name = q.value(1).toString();
+            if (autotags::isStoredName(name))
+                continue; // kept out of the vocabulary until it learns automatic tags
             if (name.startsWith(kAlbumPrefix))
                 vocab.addAlbum(id, albumDisplayName(name));
             else
