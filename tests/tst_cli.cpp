@@ -169,8 +169,10 @@ void TestCli::seedLibrary()
             db.linkPhotoTag(id, t);
         if (r.fav)
             db.linkPhotoTag(id, db.favoritesTagId());
-        if (QString::fromLatin1(r.rel) == QStringLiteral("on/a.jpg"))
+        if (QString::fromLatin1(r.rel) == QStringLiteral("on/a.jpg")) {
             db.linkPhotoTag(id, m_trip);
+            db.setPhotoDimensions(id, 4000, 3000); // automatic tags: photo + landscape
+        }
     }
     QVERIFY(db.createSmartAlbum(QStringLiteral("Beachy"), {m_beach, m_sunset}, true) > 0);
     db = Database(); // drop the connection before removing it
@@ -395,6 +397,7 @@ void TestCli::queryOutputShapes()
     QCOMPARE(a.value(QStringLiteral("favorite")).toBool(), true);
     QCOMPARE(a.value(QStringLiteral("video")).toBool(), false);
     QCOMPARE(a.value(QStringLiteral("tags")).toArray(), QJsonArray{QStringLiteral("beach")}); // album tags hidden
+    QCOMPARE(a.value(QStringLiteral("auto")).toArray(), (QJsonArray{QStringLiteral("photo"), QStringLiteral("landscape")}));
     // takenAt is UTC with a Z suffix (a.jpg was taken 3000 s into 1970).
     QCOMPARE(a.value(QStringLiteral("takenAt")).toString(), QStringLiteral("1970-01-01T00:50:00Z"));
     const QJsonObject b = arr.last().toObject();
@@ -544,6 +547,7 @@ void TestCli::listCommands()
     QCOMPARE(run({QStringLiteral("tags")}, &out), cli::kExitMatches);
     // Canonical tag names only (no alias, no album tags), case-insensitive order.
     QCOMPARE(out, QStringLiteral("beach\nParis\npeople\nsunset\n"));
+    QVERIFY(!out.contains(QStringLiteral("landscape"))); // automatic tags are not user vocabulary
     QCOMPARE(run({QStringLiteral("albums")}, &out), cli::kExitMatches);
     QCOMPARE(out, QStringLiteral("Beachy\nFavorites\nTrip\n"));
     QCOMPARE(run({QStringLiteral("categories")}, &out), cli::kExitMatches);

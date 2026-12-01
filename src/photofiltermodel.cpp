@@ -261,6 +261,8 @@ QVariantMap PhotoFilterModel::photoAt(int row) const
         {QStringLiteral("isVideo"), data(idx, PhotoModel::IsVideoRole).toBool()},
         {QStringLiteral("tagCount"), data(idx, PhotoModel::TagsRole).toStringList().size()},
         {QStringLiteral("favorite"), data(idx, PhotoModel::FavoriteRole).toBool()},
+        {QStringLiteral("orientation"), data(idx, PhotoModel::OrientationRole).toString()},
+        {QStringLiteral("autoTags"), data(idx, PhotoModel::AutoTagsRole).toStringList()},
     };
 }
 

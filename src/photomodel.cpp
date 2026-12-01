@@ -7,6 +7,7 @@
 #include <QDateTime>
 #include <QUrl>
 
+#include "autotags.h"
 #include "textfold.h"
 
 PhotoModel::PhotoModel(QObject *parent)
@@ -14,15 +15,19 @@ PhotoModel::PhotoModel(QObject *parent)
 {
 }
 
-// Fold the file name and every tag name — plus the aliases of those tags — into
-// one blob so the gallery search can substring-match it directly, instead of
-// re-folding each field per keystroke. Folding the aliases in means a search for
-// an alias finds photos carrying its canonical tag. Pieces are joined by '\n'
+// Fold the file name and every tag name (automatic ones included) — plus the
+// aliases of those tags — into one blob so the gallery search can substring-match
+// it directly, instead of re-folding each field per keystroke. Folding the
+// aliases in means a search for an alias finds photos carrying its canonical tag. Pieces are joined by '\n'
 // (never in a search term) so a match can't straddle a field boundary.
 QString PhotoModel::buildSearchFold(const Photo &p) const
 {
     QString blob = foldText(p.fileName);
     for (const QString &tag : p.tagNames) {
+        blob += QLatin1Char('\n');
+        blob += foldText(tag);
+    }
+    for (const QString &tag : p.autoTagNames) {
         blob += QLatin1Char('\n');
         blob += foldText(tag);
     }
@@ -89,6 +94,10 @@ QVariant PhotoModel::data(const QModelIndex &index, int role) const
         return p.searchFold;
     case TagCountRole:
         return p.tagNames.size();
+    case AutoTagsRole:
+        return p.autoTagNames;
+    case OrientationRole:
+        return autotags::orientationName(p.autoTagNames);
     default:
         return {};
     }
@@ -109,6 +118,8 @@ QHash<int, QByteArray> PhotoModel::roleNames() const
         {IsDuplicateRole, "isDuplicate"},
         {FavoriteRole, "favorite"},
         {TagCountRole, "tagCount"},
+        {AutoTagsRole, "autoTags"},
+        {OrientationRole, "orientation"},
     };
 }
 
@@ -237,7 +248,8 @@ Photo PhotoModel::photoById(int id) const
     return m_photos.at(row);
 }
 
-void PhotoModel::setTagsForId(int photoId, const QSet<int> &ids, const QStringList &names, bool favorite)
+void PhotoModel::setTagsForId(int photoId, const QSet<int> &ids, const QStringList &names,
+                              const QStringList &autoNames, bool favorite)
 {
     const int row = rowForId(photoId);
     if (row < 0)
@@ -245,10 +257,12 @@ void PhotoModel::setTagsForId(int photoId, const QSet<int> &ids, const QStringLi
     Photo &p = m_photos[row];
     p.tagIds = ids;
     p.tagNames = names;
+    p.autoTagNames = autoNames;
     p.favorite = favorite;
     p.searchFold = buildSearchFold(p); // tag names changed; refresh the search blob
     const QModelIndex idx = index(row, 0);
-    emit dataChanged(idx, idx, {TagsRole, TagIdsRole, FavoriteRole, SearchFoldRole});
+    emit dataChanged(idx, idx, {TagsRole, TagIdsRole, FavoriteRole, SearchFoldRole,
+                                AutoTagsRole, OrientationRole});
 }
 
 void PhotoModel::setTagAliases(const QHash<int, QStringList> &aliasesByTagId)

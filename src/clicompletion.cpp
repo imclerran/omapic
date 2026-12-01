@@ -108,12 +108,13 @@ _omapic_query_word() {
   elif compset -P 'cat:'; then
     _omapic_names categories
   elif compset -P 'is:'; then
-    values=( 'fav:in Favorites' 'untagged:has no tags' )
+    values=( 'fav:in Favorites' 'untagged:has no tags' 'photo:is a photo' 'video:is a video'
+             'portrait:taller than wide' 'landscape:wider than tall' 'square:about as tall as wide' )
     _describe -t values 'is: value' values
   else
     compset -P '-'
     _omapic_names tags
-    predicates=( 'is\::is:fav, is:untagged' 'album\::in an album' 'cat\::has a tag in a category' )
+    predicates=( 'is\::is:fav, is:untagged, is:photo, is:video, is:portrait, is:landscape, is:square' 'album\::in an album' 'cat\::has a tag in a category' )
     _describe -t predicates predicate predicates -S ''
   fi
 }
@@ -264,7 +265,7 @@ _omapic_query_word() {
   case $cur in
     album:*) _omapic_names albums album: ;;
     cat:*) _omapic_names categories cat: ;;
-    is:*) _omapic_add is:fav is:untagged ;;
+    is:*) _omapic_add is:fav is:untagged is:photo is:video is:portrait is:landscape is:square ;;
     -*) _omapic_names tags - ;;
     *) _omapic_names tags ''; _omapic_add album: cat: is: ;;
   esac
@@ -435,12 +436,14 @@ function __omapic_query_words
         case 'cat:*'
             __omapic_names categories cat:
         case 'is:*'
-            printf '%s\t%s\n' is:fav 'in Favorites' is:untagged 'has no tags'
+            printf '%s\t%s\n' is:fav 'in Favorites' is:untagged 'has no tags' \
+                is:photo 'is a photo' is:video 'is a video' is:portrait 'taller than wide' \
+                is:landscape 'wider than tall' is:square 'about as tall as wide'
         case '-*'
             __omapic_names tags -
         case '*'
             __omapic_names tags
-            printf '%s\t%s\n' album: 'in an album' cat: 'has a tag in a category' is: 'is:fav, is:untagged'
+            printf '%s\t%s\n' album: 'in an album' cat: 'has a tag in a category' is: 'is:fav, is:untagged, is:photo, is:video, is:portrait, is:landscape, is:square'
     end
 end
 

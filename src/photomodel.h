@@ -31,6 +31,8 @@ public:
         FavoriteRole,  // true when the photo is in the hidden Favorites album
         SearchFoldRole, // pre-folded name+tags blob for the gallery search filter
         TagCountRole,   // number of user-visible tags, for the tag-count sort
+        AutoTagsRole,   // automatic tag display names (photo/video, orientation)
+        OrientationRole, // "portrait"/"landscape"/"square", or "" when unknown
     };
 
     explicit PhotoModel(QObject *parent = nullptr);
@@ -51,7 +53,8 @@ public:
     Q_INVOKABLE bool contains(int id) const { return rowForId(id) >= 0; }
     Photo photoById(int id) const;
     const QVector<Photo> &photos() const { return m_photos; }
-    void setTagsForId(int photoId, const QSet<int> &ids, const QStringList &names, bool favorite);
+    void setTagsForId(int photoId, const QSet<int> &ids, const QStringList &names,
+                      const QStringList &autoNames, bool favorite);
     // Alias names per canonical tag id, folded into each photo's search blob so a
     // gallery search for an alias finds photos carrying its canonical tag. Rebuilds
     // the blobs when it changes.

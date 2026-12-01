@@ -350,6 +350,7 @@ QJsonObject photoJson(const Photo &p)
              p.takenAt > 0 ? QJsonValue(QDateTime::fromSecsSinceEpoch(p.takenAt).toUTC().toString(Qt::ISODate))
                            : QJsonValue());
     o.insert(QStringLiteral("tags"), QJsonArray::fromStringList(p.tagNames));
+    o.insert(QStringLiteral("auto"), QJsonArray::fromStringList(p.autoTagNames));
     return o;
 }
 

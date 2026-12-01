@@ -21,6 +21,7 @@
 
 #include <algorithm>
 
+#include "autotags.h"
 #include "libraryworker.h"
 #include "photometadata.h"
 
@@ -35,6 +36,16 @@ constexpr int kBulkTagThreshold = 100;
 // keeping all the int-based album plumbing (selection, currentAlbum, slideshow)
 // kind-agnostic. The offset is decoded only inside Library.
 constexpr int kSmartAlbumIdBase = 1'000'000'000;
+
+// Position of an automatic tag's display name in autotags::all() order, so they
+// list as photo/video before the orientation.
+int autoTagRank(const QString &displayName)
+{
+    autotags::Kind kind;
+    if (!autotags::kindFromDisplayName(displayName, kind))
+        return int(autotags::all().size());
+    return int(autotags::all().indexOf(kind));
+}
 
 // The active Omarchy theme's short name (the folder name under themes/), read
 // from the state file the theme switcher keeps. Empty if it can't be read.
@@ -1116,8 +1127,8 @@ void Library::revertTagApply(const QVariantMap &record)
 
 void Library::relinkTag(int photoId, int tagId)
 {
-    if (photoId < 0 || tagId < 0)
-        return;
+    if (photoId < 0 || tagId < 0 || m_db.isAutoTag(tagId))
+        return; // automatic tags are only assigned from the file
     m_db.linkTagToContent(photoId, tagId); // every copy of this content
     m_db.rememberContentTag(m_db.photoHash(photoId), tagId);
     m_db.enqueueSidecarDirty({photoId});
@@ -1208,8 +1219,8 @@ int Library::restoreTrashedPhoto(const QVariantMap &record)
 
 void Library::removeTag(int photoId, int tagId)
 {
-    if (photoId < 0 || tagId < 0)
-        return;
+    if (photoId < 0 || tagId < 0 || m_db.isAutoTag(tagId))
+        return; // automatic tags follow the file and can't be removed
     m_db.unlinkTagFromContent(photoId, tagId); // every copy of this content
     m_db.forgetContentTag(m_db.photoHash(photoId), tagId);
     m_db.enqueueSidecarDirty({photoId});
@@ -1263,8 +1274,8 @@ void Library::addTagToPhotos(const QVariantList &photoIds, const QString &name)
 
 void Library::removeTagFromPhotos(const QVariantList &photoIds, int tagId)
 {
-    if (tagId < 0 || photoIds.isEmpty())
-        return;
+    if (tagId < 0 || photoIds.isEmpty() || m_db.isAutoTag(tagId))
+        return; // automatic tags follow the file and can't be removed
 
     QList<int> ids;
     ids.reserve(photoIds.size());
@@ -1858,18 +1869,23 @@ QVariantList Library::commonTags(const QVariantList &photoIds) const
         }
     }
 
-    // Order: tags on every selected photo before partial ones, then by category
-    // (alphabetical, uncategorized last, as the tag-info popover groups them),
-    // then by name within a category. For a single photo every tag is "full",
-    // so the first key is a no-op there.
+    // Order: automatic tags first (in autotags::all() order), then tags on every
+    // selected photo before partial ones, then by category (alphabetical,
+    // uncategorized last, as the tag-info popover groups them), then by name
+    // within a category. For a single photo every tag is "full", so the
+    // full-before-partial key is a no-op there.
     QList<int> ids = counts.keys();
     std::sort(ids.begin(), ids.end(), [&](int a, int b) {
+        const TagInfo &ta = infos[a];
+        const TagInfo &tb = infos[b];
+        if (ta.automatic != tb.automatic)
+            return ta.automatic;
+        if (ta.automatic)
+            return autoTagRank(ta.name) < autoTagRank(tb.name);
         const bool fullA = counts.value(a) == n;
         const bool fullB = counts.value(b) == n;
         if (fullA != fullB)
             return fullA;
-        const TagInfo &ta = infos[a];
-        const TagInfo &tb = infos[b];
         if (ta.categoryName.isEmpty() != tb.categoryName.isEmpty())
             return tb.categoryName.isEmpty();
         const int cat = ta.categoryName.compare(tb.categoryName, Qt::CaseInsensitive);
@@ -1888,6 +1904,7 @@ QVariantList Library::commonTags(const QVariantList &photoIds) const
             {QStringLiteral("categoryId"), t.categoryId},
             {QStringLiteral("categoryName"), t.categoryName},
             {QStringLiteral("colorSlot"), t.colorSlot},
+            {QStringLiteral("automatic"), t.automatic},
         });
     }
     return out;
@@ -1965,6 +1982,8 @@ QVariantList Library::tagSuggestions() const
     // the autocomplete rows can show the tag's color.
     QVariantList out;
     for (const TagInfo &t : m_db.activeTags()) {
+        if (t.automatic)
+            continue; // not typed as tags: they're queried as is:<name>
         out.append(QVariantMap{
             {QStringLiteral("name"), t.name},
             {QStringLiteral("colorSlot"), t.colorSlot},
@@ -2093,6 +2112,11 @@ int Library::renameTag(int tagId, const QString &newName)
     if (m_db.tagName(tagId) == trimmed)
         return RenameOk; // exact no-op
 
+    // The "_auto:" namespace is reserved for the automatic tags (the tag column
+    // is NOCASE, so compare folded); the database refuses such a rename.
+    if (autotags::isStoredName(trimmed.toLower()))
+        return RenameConflict;
+
     // A match on another tag is a conflict; a match on this same tag is just a
     // change of casing, which is allowed (the id, links, and archive are intact).
     const int existing = m_db.tagIdByName(trimmed);
@@ -2122,12 +2146,17 @@ void Library::applyTags(int photoId)
     for (int pid : m_db.contentCopyIds(photoId)) {
         // tagIds carries every tag (including the hidden album/favorites ones the
         // album filter and the star need); the visible names come from
-        // photoTags(), which already drops system tags.
+        // photoTags(), which already drops system tags and flags the automatic
+        // ones, kept apart from the user tags.
         const QSet<int> ids = m_db.photoTagIds(pid);
         QStringList names;
+        QStringList autoNames;
         for (const TagInfo &t : m_db.photoTags(pid))
-            names.append(t.name);
-        m_photos->setTagsForId(pid, ids, names, ids.contains(favoritesId));
+            (t.automatic ? autoNames : names).append(t.name);
+        std::sort(autoNames.begin(), autoNames.end(), [](const QString &a, const QString &b) {
+            return autoTagRank(a) < autoTagRank(b);
+        });
+        m_photos->setTagsForId(pid, ids, names, autoNames, ids.contains(favoritesId));
     }
 }
 
