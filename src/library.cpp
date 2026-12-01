@@ -1869,17 +1869,17 @@ QVariantList Library::commonTags(const QVariantList &photoIds) const
         }
     }
 
-    // Order: automatic tags first (in autotags::all() order), then tags on every
-    // selected photo before partial ones, then by category (alphabetical,
-    // uncategorized last, as the tag-info popover groups them), then by name
-    // within a category. For a single photo every tag is "full", so the
-    // full-before-partial key is a no-op there.
+    // Order: the user's own tags first — those on every selected photo before
+    // partial ones, then by category (alphabetical, uncategorized last, as the
+    // tag-info popover groups them), then by name within a category — and the
+    // automatic tags last (in autotags::all() order). For a single photo every
+    // tag is "full", so the full-before-partial key is a no-op there.
     QList<int> ids = counts.keys();
     std::sort(ids.begin(), ids.end(), [&](int a, int b) {
         const TagInfo &ta = infos[a];
         const TagInfo &tb = infos[b];
         if (ta.automatic != tb.automatic)
-            return ta.automatic;
+            return tb.automatic; // the user's own tags first, automatic ones last
         if (ta.automatic)
             return autoTagRank(ta.name) < autoTagRank(tb.name);
         const bool fullA = counts.value(a) == n;

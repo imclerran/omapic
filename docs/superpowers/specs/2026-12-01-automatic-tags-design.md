@@ -194,7 +194,8 @@ other (vanish when no visible photo carries them). The search field matches
 them by display name. The empty-state text ("No tags yet…") considers user
 tags only.
 
-**Details panel**: automatic chips first, then user chips. No × and no click
+**Details panel**: user chips first, then automatic chips (changed from
+"automatic first" after review of the built UI). No × and no click
 action. In a multi-selection they show only when common to every selected
 photo; never as partial chips (partial means "click to apply to all", which
 must not exist for them). Heading stays "Tags".
