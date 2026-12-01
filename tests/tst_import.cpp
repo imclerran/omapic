@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QFile>
 #include <QImage>
+#include <QImageReader>
 #include <QImageWriter>
 #include <QProcess>
 #include <QSize>
@@ -559,8 +560,14 @@ void TestImport::orientedSizeSwapsForRotatedExif()
         image->writeMetadata();
     } catch (const std::exception &e) { QFAIL(e.what()); }
     QCOMPARE(readDisplaySize(p, false), QSize(20, 40));
+    // The measured size must match what the display path actually decodes, so
+    // a handler that rotates on its own is never swapped a second time.
+    QImageReader full(p);
+    full.setAutoTransform(true);
+    QCOMPARE(readDisplaySize(p, false), full.read().size());
     const ImportMetadata meta = readImportMetadata(p, false);
     QCOMPARE(meta.width, 20); QCOMPARE(meta.height, 40);
+    QCOMPARE(readPhotoMetadata(p, false).dimensions, QStringLiteral("20 × 40"));
 }
 
 void TestImport::readDisplaySizeHonoursVideoRotation()

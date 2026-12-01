@@ -121,21 +121,17 @@ QString formatDuration(double seconds)
     return QStringLiteral("%1:%2").arg(mm).arg(ss, 2, 10, QLatin1Char('0'));
 }
 
-// EXIF orientation (1-8), 0 when absent.
-int exifOrientation(const Exiv2::ExifData &exif)
+// Pixel size as the viewer and thumbnails display it: they decode with
+// QImageReader::setAutoTransform(true), so ask the same reader whether its
+// handler applies a quarter turn (EXIF orientations 5-8, or a format's own
+// rotation such as HEIF's) rather than reading EXIF separately and risking a
+// double swap. Invalid when unreadable.
+QSize displayedImageSize(const QString &path)
 {
-    const auto it = exif.findKey(Exiv2::ExifKey("Exif.Image.Orientation"));
-    if (it == exif.end())
-        return 0;
-    return QString::fromStdString(it->toString()).trimmed().toInt();
-}
-
-// Pixel size from the image header, swapped for orientations 5-8 (a quarter
-// turn) so it matches the photo as displayed. Invalid when unreadable.
-QSize orientedImageSize(const QString &path, int orientation)
-{
-    QSize sz = QImageReader(path).size();
-    if (sz.isValid() && orientation >= 5 && orientation <= 8)
+    QImageReader reader(path);
+    reader.setAutoTransform(true);
+    QSize sz = reader.size();
+    if (sz.isValid() && (reader.transformation() & QImageIOHandler::TransformationRotate90))
         sz.transpose();
     return sz;
 }
@@ -208,7 +204,6 @@ ImportMetadata readImportMetadata(const QString &path, bool isVideo)
     // Videos skip exiv2 entirely (as capturedAtEpoch does); images read the
     // capture date and embedded keyword tags from one open.
     if (!isVideo) {
-        int orientation = 0;
         try {
             Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(path.toStdString());
             if (image.get()) {
@@ -231,7 +226,6 @@ ImportMetadata readImportMetadata(const QString &path, bool isVideo)
                         if (dt.isValid())
                             m.takenAt = dt.toSecsSinceEpoch();
                     }
-                    orientation = exifOrientation(exif);
                 }
 
                 // Embedded XMP keywords: flat (dc:subject) + hierarchical.
@@ -265,7 +259,7 @@ ImportMetadata readImportMetadata(const QString &path, bool isVideo)
         } catch (...) {
             // Unreadable/metadata-less file: fall through to the mtime date.
         }
-        const QSize sz = orientedImageSize(path, orientation);
+        const QSize sz = displayedImageSize(path);
         if (sz.isValid()) {
             m.width = sz.width();
             m.height = sz.height();
@@ -295,17 +289,7 @@ QSize readDisplaySize(const QString &path, bool isVideo)
 {
     if (isVideo)
         return videoDisplaySize(path);
-    int orientation = 0;
-    try {
-        Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(path.toStdString());
-        if (image.get()) {
-            image->readMetadata();
-            orientation = exifOrientation(image->exifData());
-        }
-    } catch (...) {
-        // No readable metadata: use the unrotated header size.
-    }
-    return orientedImageSize(path, orientation);
+    return displayedImageSize(path);
 }
 
 PhotoMetadata readPhotoMetadata(const QString &path, bool isVideo)
@@ -349,7 +333,6 @@ PhotoMetadata readPhotoMetadata(const QString &path, bool isVideo)
         return m;
     }
 
-    int orientation = 0;
     try {
         Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(path.toStdString());
         if (image.get()) {
@@ -386,16 +369,14 @@ PhotoMetadata readPhotoMetadata(const QString &path, bool isVideo)
                     m.camera = make;
                 else
                     m.camera = make + QLatin1Char(' ') + model;
-
-                orientation = exifOrientation(exif);
             }
         }
     } catch (...) {
         // Corrupt or unsupported metadata: leave the EXIF fields empty.
     }
 
-    // Size as displayed: the header size, swapped for quarter-turn orientations.
-    const QSize sz = orientedImageSize(path, orientation);
+    // Size as displayed, measured the way the viewer decodes it.
+    const QSize sz = displayedImageSize(path);
     if (sz.isValid())
         m.dimensions = QStringLiteral("%1 × %2").arg(sz.width()).arg(sz.height());
 
