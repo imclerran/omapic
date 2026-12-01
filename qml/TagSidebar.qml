@@ -55,18 +55,97 @@ Rectangle {
         return pal[slot % pal.length]
     }
 
-    // How many chips match the current search text (all of them when empty).
-    function matchCount(q) {
+    // True when a chip named `name` matches the (already folded) search text.
+    function nameMatches(name, foldedQuery) {
+        return foldedQuery === "" || TextMatch.fold(name).indexOf(foldedQuery) !== -1
+               || root.aliasMatches(name, foldedQuery)
+    }
+
+    // How many chips of one kind (automatic or the user's own) match the search
+    // text (all of them when empty).
+    function chipCount(q, automatic) {
         const s = TextMatch.fold(q.trim())
-        if (s === "")
-            return rep.count
         let c = 0
         for (let i = 0; i < rep.count; ++i) {
             const it = rep.itemAt(i)
-            if (it && (TextMatch.fold(it.name).indexOf(s) !== -1 || root.aliasMatches(it.name, s)))
+            if (it && it.automatic === automatic && root.nameMatches(it.name, s))
                 ++c
         }
         return c
+    }
+
+    // How many user tag chips match the search text; automatic chips don't count
+    // toward the empty state.
+    function matchCount(q) {
+        return root.chipCount(q, false)
+    }
+
+    component TagChip: Rectangle {
+        id: chip
+        required property int index
+        required property string name
+        required property int count
+        required property bool selected
+        required property int colorSlot
+        required property string categoryName
+        required property bool automatic
+
+        // Which group this chip's Repeater shows.
+        property bool showAutomatic: false
+
+        // Hide (and drop from the flow) chips of the other group and chips that
+        // don't match the search text.
+        visible: chip.automatic === chip.showAutomatic
+                 && root.nameMatches(chip.name, TextMatch.fold(searchField.text.trim()))
+
+        // Categorized tags take their category's color on the
+        // border, a light tint when idle and a solid fill when
+        // selected. Uncategorized tags keep a neutral grey border
+        // and, when selected, a matching grey fill — so selection
+        // never borrows one of the category palette colors. Automatic
+        // tags are uncategorized, so they get that same grey treatment.
+        readonly property bool categorized: chip.colorSlot >= 0
+        readonly property color tint: root.categoryColor(chip.colorSlot)
+        readonly property color selFill: chip.categorized ? chip.tint : sys.mid
+        readonly property color labelColor: chip.selected ? omarchyTheme.textOn(chip.selFill) : palette.text
+
+        implicitHeight: 24
+        implicitWidth: chipRow.implicitWidth + 16
+        radius: height / 2
+        color: chip.selected ? chip.selFill
+             : chip.categorized ? Qt.alpha(chip.tint, 0.18)
+             : sys.alternateBase
+        border.width: 1
+        border.color: chip.categorized ? chip.tint : sys.mid
+
+        RowLayout {
+            id: chipRow
+            anchors.centerIn: parent
+            spacing: 4
+
+            AutoTagIcon {
+                visible: chip.automatic
+                name: chip.name
+                color: chip.labelColor
+            }
+            Label {
+                text: chip.name + "  " + chip.count
+                font.pixelSize: 12
+                color: chip.labelColor
+            }
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.tagModel.toggle(chip.index)
+            // Color alone shouldn't carry the meaning; name the
+            // category on hover.
+            ToolTip.visible: containsMouse && chip.categorized
+            ToolTip.delay: 500
+            ToolTip.text: chip.categoryName
+        }
     }
 
     SystemPalette { id: sys }
@@ -118,69 +197,51 @@ Rectangle {
                 clip: true
                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
-                Flow {
+                ColumnLayout {
                     width: scroll.availableWidth
-                    padding: 12
-                    spacing: 4
+                    spacing: 6
 
-                    Repeater {
-                        id: rep
-                        model: root.tagModel
+                    Label {
+                        Layout.leftMargin: 12
+                        Layout.topMargin: 12
+                        visible: root.chipCount(searchField.text, true) > 0
+                        text: qsTr("Automatic")
+                        font.pixelSize: 11
+                        color: palette.placeholderText
+                    }
 
-                        delegate: Rectangle {
-                            id: chip
-                            required property int index
-                            required property string name
-                            required property int count
-                            required property bool selected
-                            required property int colorSlot
-                            required property string categoryName
+                    Flow {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        spacing: 4
 
-                            // Hide (and drop from the flow) chips that don't match
-                            // the search text.
-                            visible: {
-                                const q = TextMatch.fold(searchField.text.trim())
-                                return q === "" || TextMatch.fold(chip.name).indexOf(q) !== -1
-                                       || root.aliasMatches(chip.name, q)
-                            }
+                        Repeater {
+                            model: root.tagModel
+                            delegate: TagChip { showAutomatic: true }
+                        }
+                    }
 
-                            // Categorized tags take their category's color on the
-                            // border, a light tint when idle and a solid fill when
-                            // selected. Uncategorized tags keep a neutral grey border
-                            // and, when selected, a matching grey fill — so selection
-                            // never borrows one of the category palette colors.
-                            readonly property bool categorized: chip.colorSlot >= 0
-                            readonly property color tint: root.categoryColor(chip.colorSlot)
-                            readonly property color selFill: chip.categorized ? chip.tint : sys.mid
+                    Label {
+                        Layout.leftMargin: 12
+                        visible: root.chipCount(searchField.text, true) > 0
+                                 && root.chipCount(searchField.text, false) > 0
+                        text: qsTr("Your tags")
+                        font.pixelSize: 11
+                        color: palette.placeholderText
+                    }
 
-                            implicitHeight: 24
-                            implicitWidth: chipLabel.implicitWidth + 16
-                            radius: height / 2
-                            color: chip.selected ? chip.selFill
-                                 : chip.categorized ? Qt.alpha(chip.tint, 0.18)
-                                 : sys.alternateBase
-                            border.width: 1
-                            border.color: chip.categorized ? chip.tint : sys.mid
+                    Flow {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        Layout.bottomMargin: 12
+                        spacing: 4
 
-                            Label {
-                                id: chipLabel
-                                anchors.centerIn: parent
-                                text: chip.name + "  " + chip.count
-                                font.pixelSize: 12
-                                color: chip.selected ? omarchyTheme.textOn(chip.selFill) : palette.text
-                            }
-
-                            MouseArea {
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.tagModel.toggle(chip.index)
-                                // Color alone shouldn't carry the meaning; name the
-                                // category on hover.
-                                ToolTip.visible: containsMouse && chip.categorized
-                                ToolTip.delay: 500
-                                ToolTip.text: chip.categoryName
-                            }
+                        Repeater {
+                            id: rep
+                            model: root.tagModel
+                            delegate: TagChip { showAutomatic: false }
                         }
                     }
                 }
@@ -189,10 +250,10 @@ Rectangle {
             Label {
                 anchors.centerIn: parent
                 width: parent.width - 24
-                visible: rep.count === 0 || root.matchCount(searchField.text) === 0
+                visible: root.chipCount("", false) === 0 || root.matchCount(searchField.text) === 0
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
-                text: rep.count === 0
+                text: root.chipCount("", false) === 0
                       ? qsTr("No tags yet. Select a photo and add some above.")
                       : qsTr("No tags match “%1”.").arg(searchField.text.trim())
                 color: palette.placeholderText

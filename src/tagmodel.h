@@ -26,6 +26,7 @@ public:
         CategoryIdRole,
         CategoryNameRole,
         ColorSlotRole,
+        AutomaticRole,
     };
 
     explicit TagModel(QObject *parent = nullptr);

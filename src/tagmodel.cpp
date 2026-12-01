@@ -44,6 +44,8 @@ QVariant TagModel::data(const QModelIndex &index, int role) const
         return t.categoryName;
     case ColorSlotRole:
         return t.colorSlot;
+    case AutomaticRole:
+        return t.automatic;
     default:
         return {};
     }
@@ -59,6 +61,7 @@ QHash<int, QByteArray> TagModel::roleNames() const
         {CategoryIdRole, "categoryId"},
         {CategoryNameRole, "categoryName"},
         {ColorSlotRole, "colorSlot"},
+        {AutomaticRole, "automatic"},
     };
 }
 
