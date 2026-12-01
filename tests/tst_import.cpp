@@ -12,6 +12,10 @@
 #include <QDir>
 #include <QFile>
 #include <QImage>
+#include <QImageWriter>
+#include <QProcess>
+#include <QSize>
+#include <QStandardPaths>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QStringList>
@@ -46,6 +50,9 @@ private slots:
     void rescanPrunesOldRemovedTags();
     void rescanReportsWhetherAnythingChanged();
     void migrationReportsWhetherAnythingChanged();
+    void readDisplaySizeOfPlainImage();
+    void orientedSizeSwapsForRotatedExif();
+    void readDisplaySizeHonoursVideoRotation();
 
 private:
     QString pics() const { return m_dir->filePath(QStringLiteral("pics")); }
@@ -499,6 +506,59 @@ void TestImport::migrationReportsWhetherAnythingChanged()
     m_worker->runMigration();
     QCOMPARE(spy.count(), 1);
     QCOMPARE(spy.takeFirst().at(0).toBool(), true);
+}
+
+void TestImport::readDisplaySizeOfPlainImage()
+{
+    const QString p = pics() + QStringLiteral("/wide.png");
+    QImage img(40, 20, QImage::Format_RGB32); img.fill(Qt::red); QVERIFY(img.save(p, "PNG"));
+    QCOMPARE(readDisplaySize(p, false), QSize(40, 20));
+    const ImportMetadata meta = readImportMetadata(p, false);
+    QCOMPARE(meta.width, 40); QCOMPARE(meta.height, 20);
+    QVERIFY(!readDisplaySize(pics() + QStringLiteral("/missing.png"), false).isValid());
+    writeFile(pics() + QStringLiteral("/junk.jpg"), "not an image");
+    QVERIFY(!readDisplaySize(pics() + QStringLiteral("/junk.jpg"), false).isValid());
+}
+
+void TestImport::orientedSizeSwapsForRotatedExif()
+{
+    if (!QImageWriter::supportedImageFormats().contains("jpeg"))
+        QSKIP("no JPEG writer");
+    const QString p = pics() + QStringLiteral("/rotated.jpg");
+    QImage img(40, 20, QImage::Format_RGB32); img.fill(Qt::blue); QVERIFY(img.save(p, "JPEG"));
+    try {
+        auto image = Exiv2::ImageFactory::open(p.toStdString());
+        image->readMetadata();
+        Exiv2::ExifData exif = image->exifData();
+        exif["Exif.Image.Orientation"] = uint16_t(6); // rotate 90 deg CW on display
+        image->setExifData(exif);
+        image->writeMetadata();
+    } catch (const std::exception &e) { QFAIL(e.what()); }
+    QCOMPARE(readDisplaySize(p, false), QSize(20, 40));
+    const ImportMetadata meta = readImportMetadata(p, false);
+    QCOMPARE(meta.width, 20); QCOMPARE(meta.height, 40);
+}
+
+void TestImport::readDisplaySizeHonoursVideoRotation()
+{
+    if (QStandardPaths::findExecutable(QStringLiteral("ffmpeg")).isEmpty()
+        || QStandardPaths::findExecutable(QStringLiteral("ffprobe")).isEmpty())
+        QSKIP("ffmpeg/ffprobe not installed");
+    const QString plain = pics() + QStringLiteral("/plain.mp4"), rotated = pics() + QStringLiteral("/rotated.mp4");
+    auto ffmpeg = [](const QStringList &args) {
+        QProcess p;
+        p.start(QStringLiteral("ffmpeg"), QStringList{QStringLiteral("-v"), QStringLiteral("error"), QStringLiteral("-y")} + args);
+        return p.waitForFinished(20000) && p.exitCode() == 0;
+    };
+    QVERIFY(ffmpeg({QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+                    QStringLiteral("color=c=red:s=64x32:d=0.2"), QStringLiteral("-pix_fmt"),
+                    QStringLiteral("yuv420p"), plain}));
+    // Remux with a display-matrix rotation (modern ffmpeg no longer writes the
+    // old `rotate` tag); the reader accepts either form.
+    QVERIFY(ffmpeg({QStringLiteral("-display_rotation"), QStringLiteral("90"), QStringLiteral("-i"), plain,
+                    QStringLiteral("-c"), QStringLiteral("copy"), rotated}));
+    QCOMPARE(readDisplaySize(plain, true), QSize(64, 32));
+    QCOMPARE(readDisplaySize(rotated, true), QSize(32, 64)); // rotated 90 deg: shown tall
 }
 
 QTEST_GUILESS_MAIN(TestImport)

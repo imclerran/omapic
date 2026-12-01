@@ -6,6 +6,7 @@
 
 #include <QList>
 #include <QPair>
+#include <QSize>
 #include <QString>
 #include <QStringList>
 
@@ -39,6 +40,12 @@ struct ImportMetadata {
     qint64 takenAt = 0;
     QStringList flat;
     QList<QPair<QString, QString>> categorized;
+    int width = 0;  // display size (after orientation/rotation); 0 = unknown
+    int height = 0;
 };
 
 ImportMetadata readImportMetadata(const QString &path, bool isVideo);
+
+// The display size after EXIF orientation (images) or stream rotation (videos).
+// Invalid QSize when unreadable or ffprobe is unavailable.
+QSize readDisplaySize(const QString &path, bool isVideo);
