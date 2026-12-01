@@ -834,8 +834,9 @@ QString usage(Command command)
     }
     if (takesQuery(command))
         ts << "\nThe query language: `a b` AND, `a | b` OR, `-a` NOT, `( )` groups, \"...\" quotes a\n"
-              "name, is:fav, is:untagged, album:<name>, cat:<name>. NOT binds tightest, then\n"
-              "OR, then AND. See the README for the full description.\n";
+              "name, is:fav, is:untagged, is:photo, is:video, is:portrait, is:landscape,\n"
+              "is:square, album:<name>, cat:<name>. NOT binds tightest, then OR, then AND.\n"
+              "See the README for the full description.\n";
     return s;
 }
 

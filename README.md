@@ -9,6 +9,7 @@ A photo and video gallery for [Omarchy](https://omarchy.org), built around taggi
 - **Tag rules** — "if *beach*, then also *vacation*." Set it once and it applies across your whole library, and to everything you tag from then on.
 - **Tag aliases** — teach a second name to mean an existing tag ("forests" → *forest*). Typing the alias anywhere — tagging, search, import — applies the canonical tag, and aliasing a name that's already a tag merges the two.
 - **Albums, Favorites, and Smart Albums** — star favorites, build albums by hand, or save a query as a smart album that keeps itself up to date — pick a set of tags, or write anything the [query language](#query-language-oql) can say.
+- **Automatic tags** — every item is tagged `photo` or `video` and `portrait`, `landscape` or `square` from its display size; filter on them or query `is:portrait`.
 - **Drill into tags by folder** — pick a tag and the folder view narrows to just the folders that contain it.
 - **Forgiving search** — find tags without worrying about case or accents ("cafe" finds "café").
 - **Slideshows** — from any filter, selection, or album, with folder-aware shuffle and intervals down to 0.1 s.
@@ -41,7 +42,9 @@ migrated in place on the next launch — no action needed. A library written by 
 it; update Omapic (or restore a backup) to open it again. Before a non-trivial
 (non-additive) upgrade, Omapic writes a backup beside the library at
 `~/.local/share/omapic/library.db.bak-v<N>` (the two most recent are kept), so
-there's always a pre-upgrade copy to fall back on.
+there's always a pre-upgrade copy to fall back on. The first launch after upgrading
+to a version with automatic tags reads every photo's dimensions once (videos via
+`ffprobe`) under "Preparing library…".
 
 ## Query language (OQL)
 
@@ -57,7 +60,9 @@ current tag selection (see [Advanced queries](#advanced-queries) below).
 | `( … )` | grouping. `(` at the start of a term always opens a group. |
 | `"…"` | a literal name, never syntax |
 | `is:fav` | in Favorites |
-| `is:untagged` | has no tags (album and Favorites membership don't count) |
+| `is:untagged` | has no tags (album, Favorites and automatic tags don't count) |
+| `is:photo`, `is:video` | automatic tag: a still image, or a video |
+| `is:portrait`, `is:landscape`, `is:square` | automatic tag: by display size (EXIF rotation applied) |
 | `album:<name>` | in an album or a smart album, by name |
 | `cat:<name>` | has any tag in that category; `-cat:<name>` means none |
 
@@ -117,7 +122,7 @@ the gallery is open.
 ```sh
 omapic query 'beach (sunset | sunrise) -people'   # one path per line
 omapic query --count is:untagged                   # just the number
-omapic query --json --sort date 'album:Trip'       # id, path, name, tags, takenAt, favorite, video
+omapic query --json --sort date 'album:Trip'       # id, path, name, tags, takenAt, favorite, video, auto
 omapic query --jsonl 'is:fav'                      # the same, one object per line
 omapic query -0 'cat:Place' | xargs -0 cp -t ~/places/
 omapic query --explain 'dark forest'               # how the query was read (exit 0 if it parses)

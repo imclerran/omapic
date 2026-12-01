@@ -54,6 +54,7 @@ private slots:
     void orientedSizeSwapsForRotatedExif();
     void readDisplaySizeHonoursVideoRotation();
     void importAssignsAutoTags();
+    void inPlaceEditRecomputesAutoTags();
     void migrationBackfillsDimensions();
     void rescanRetriesUnreadableDimensions();
 
@@ -595,6 +596,18 @@ void TestImport::importAssignsAutoTags()
     QCOMPARE(autoTagsOf(tall), (QStringList{QStringLiteral("photo"), QStringLiteral("portrait")}));
     QCOMPARE(autoTagsOf(sq), (QStringList{QStringLiteral("photo"), QStringLiteral("square")}));
     QVERIFY(tagsOf(wide).isEmpty()); // user tag list untouched
+}
+
+void TestImport::inPlaceEditRecomputesAutoTags()
+{
+    const QString p = pics() + QStringLiteral("/edit.png");
+    { QImage i(40, 20, QImage::Format_RGB32); i.fill(Qt::red); QVERIFY(i.save(p, "PNG")); }
+    m_worker->importDirectory(pics());
+    QCOMPARE(autoTagsOf(p), (QStringList{QStringLiteral("photo"), QStringLiteral("landscape")}));
+    QTest::qSleep(1100); // a distinct mtime second
+    { QImage i(20, 40, QImage::Format_RGB32); i.fill(Qt::green); QVERIFY(i.save(p, "PNG")); } // different bytes and size
+    m_worker->rescan(0);
+    QCOMPARE(autoTagsOf(p), (QStringList{QStringLiteral("photo"), QStringLiteral("portrait")}));
 }
 
 void TestImport::migrationBackfillsDimensions()
