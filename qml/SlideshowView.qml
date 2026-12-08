@@ -121,9 +121,16 @@ Window {
 
     function stop() {
         playing = false
+        releaseMedia()
+        visibility = Window.Hidden
+    }
+
+    // Stop playback and drop the file. Also run whenever the window is hidden
+    // (see onVisibleChanged): the window manager can close the window without
+    // going through stop(), and a hidden window does not stop its player.
+    function releaseMedia() {
         player.stop()
         player.source = ""
-        visibility = Window.Hidden
     }
 
     // Swap in a new playlist without restarting; the shown item keeps showing.
@@ -259,6 +266,9 @@ Window {
                 root.next()
         }
     }
+
+    // True while a video is actually playing (not paused, stopped or absent).
+    readonly property bool mediaPlaying: player.playbackState === MediaPlayer.PlayingState
 
     // The slide timer governs images only; videos drive their own advance.
     Timer {
@@ -470,5 +480,10 @@ Window {
         }
     }
 
-    onVisibleChanged: if (visible) keyCatcher.forceActiveFocus()
+    onVisibleChanged: {
+        if (visible)
+            keyCatcher.forceActiveFocus()
+        else
+            releaseMedia()
+    }
 }

@@ -52,6 +52,15 @@ target_compile_definitions(tst_querybuilder PRIVATE OMAPIC_QML_DIR="${CMAKE_SOUR
 target_link_libraries(tst_querybuilder PRIVATE omapic_logic Qt6::Test Qt6::Quick Qt6::QuickControls2)
 add_test(NAME tst_querybuilder COMMAND tst_querybuilder)
 set_tests_properties(tst_querybuilder PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# The viewer media test loads qml/PhotoViewer.qml and qml/SlideshowView.qml and
+# plays an ffmpeg-generated clip in them, so it needs Qt Quick and a window too.
+qt_add_executable(tst_viewermedia tst_viewermedia.cpp)
+set_target_properties(tst_viewermedia PROPERTIES AUTOMOC ON)
+target_compile_definitions(tst_viewermedia PRIVATE OMAPIC_QML_DIR="${CMAKE_SOURCE_DIR}/qml")
+target_link_libraries(tst_viewermedia PRIVATE Qt6::Test Qt6::Quick Qt6::QuickControls2)
+add_test(NAME tst_viewermedia COMMAND tst_viewermedia)
+set_tests_properties(tst_viewermedia PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 omapic_add_test(tst_mediascan)
 omapic_add_test(tst_database)
 omapic_add_test(tst_photofiltermodel)
