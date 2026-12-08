@@ -1526,11 +1526,20 @@ ApplicationWindow {
         // runs once on the main window's first frame; a dialog built lazily after
         // that misses it and inherits the stale light palette. Re-apply on load.
         onLoaded: omarchyTheme.reapplyForced()
+        // The dialog's bindings run inside its inline component, where a bare
+        // name resolves to the dialog's own property before this document's ids
+        // (Qt 6.12.1; 6.12.0 found the id). `library: library` there reads the
+        // dialog's still-unset `library`, not the Library object, and the dialog
+        // comes up empty. So the ids are handed over through properties of the
+        // Loader, whose own bindings run in this document's scope.
+        readonly property var libraryRef: library
+        readonly property var gallerySettingsRef: gallerySettings
+        readonly property var appSettingsRef: appSettings
         sourceComponent: SettingsDialog {
-            library: library
+            library: settingsLoader.libraryRef
             accent: win.accent
-            gallerySettings: gallerySettings
-            appSettings: appSettings
+            gallerySettings: settingsLoader.gallerySettingsRef
+            appSettings: settingsLoader.appSettingsRef
         }
     }
     // tab: 0 = Library, 1 = Slideshow.
@@ -1554,8 +1563,9 @@ ApplicationWindow {
         anchors.fill: parent
         active: false
         onLoaded: omarchyTheme.reapplyForced() // see settingsLoader
+        readonly property var libraryRef: library // see settingsLoader
         sourceComponent: TagManager {
-            library: library
+            library: tagManagerLoader.libraryRef
             accent: win.accent
             tagSampleFn: win.tagSampleFn
             // Renaming or deleting a tag refreshes the photo model, which would
