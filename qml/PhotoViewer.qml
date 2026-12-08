@@ -260,6 +260,8 @@ Window {
         audioOutput: AudioOutput { muted: root.muted }
         loops: MediaPlayer.Infinite // loop videos while the viewer is open
     }
+    // True while a video is actually playing (not paused, stopped or absent).
+    readonly property bool mediaPlaying: player.playbackState === MediaPlayer.PlayingState
     // Drive the player imperatively (like SlideshowView) rather than binding
     // MediaPlayer.source. Called from openAt()/go() on every open and navigation —
     // not just when currentSource changes — so re-opening the same video still
@@ -267,13 +269,23 @@ Window {
     // the URL is unchanged (re-opening, or replaying after it reached the end);
     // otherwise MediaPlayer ignores the no-op assignment and shows a black frame.
     function applyMedia() {
-        player.stop()
-        player.source = ""
+        releaseMedia()
         if (root.currentIsVideo) {
             player.source = root.currentSource
             player.play()
         }
     }
+    // Stop playback and drop the file. The player is a plain object under this
+    // Window, so hiding the window does nothing to it on its own: a video would
+    // keep playing — audibly — behind a closed viewer until the next openAt().
+    function releaseMedia() {
+        player.stop()
+        player.source = ""
+    }
+    // Pause/resume for a host that covers this window with another (the
+    // standalone viewer's slideshow) rather than hiding it.
+    function pauseMedia() { player.pause() }
+    function resumeMedia() { if (root.currentIsVideo) player.play() }
 
     // Filename overlay (toggle with N).
     Rectangle {
@@ -494,5 +506,15 @@ Window {
     onWidthChanged: atFit ? fit() : clampPan()
     onHeightChanged: atFit ? fit() : clampPan()
 
-    onVisibleChanged: if (visible) { keyCatcher.forceActiveFocus(); pokeControls() }
+    // Hiding releases the media whichever way the window was hidden — the host's
+    // close / slideshow handlers, or the window manager closing it directly
+    // (which never reaches the Esc handler).
+    onVisibleChanged: {
+        if (visible) {
+            keyCatcher.forceActiveFocus()
+            pokeControls()
+        } else {
+            releaseMedia()
+        }
+    }
 }

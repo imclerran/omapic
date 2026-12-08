@@ -17,6 +17,12 @@ PhotoViewer {
 
     sources: launchUrls
 
+    // The slideshow runs full screen over this window, which stays mapped
+    // underneath (see transientParent below). So a playing video is paused for
+    // the handoff — otherwise its audio would carry on under the slideshow — and
+    // picked up again when the slideshow ends.
+    property bool resumeMediaAfterSlideshow: false
+
     // Position the current photo within a (possibly reordered) playlist, then run.
     function startSlideshowAt(list, srcUrl) {
         const s = String(srcUrl)
@@ -24,6 +30,8 @@ PhotoViewer {
         for (let i = 0; i < list.length; ++i) {
             if (String(list[i]) === s) { pos = i; break }
         }
+        resumeMediaAfterSlideshow = viewer.mediaPlaying
+        viewer.pauseMedia()
         slideshow.sources = list
         slideshow.startAt(pos, true)
     }
@@ -56,8 +64,20 @@ PhotoViewer {
 
         // A slideshow launched from the command line is the whole session:
         // leaving it (Esc) quits rather than dropping back to a viewer window
-        // that was never shown.
-        onVisibilityChanged: if (launchSlideshow && visibility === Window.Hidden) Qt.quit()
+        // that was never shown. One started from the viewer drops back to it,
+        // resuming the video it paused for the handoff.
+        onVisibilityChanged: {
+            if (visibility !== Window.Hidden)
+                return
+            if (launchSlideshow) {
+                Qt.quit()
+                return
+            }
+            if (viewer.resumeMediaAfterSlideshow) {
+                viewer.resumeMediaAfterSlideshow = false
+                viewer.resumeMedia()
+            }
+        }
     }
 
     Component.onCompleted: {
