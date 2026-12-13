@@ -959,9 +959,7 @@ ApplicationWindow {
             win.startAlbumSlideshow(play)
             return
         }
-        const startId = (anchorIndex >= 0 && anchorIndex < library.filtered.count)
-                        ? library.filtered.idAt(anchorIndex) : -1
-        startSlideshow(startId, play)
+        startSlideshow(win.focusedPhotoId(), play)
     }
 
     // Open the single-item viewer (fit/pan/zoom, left/right nav) over the same set
@@ -1024,9 +1022,22 @@ ApplicationWindow {
             win.openViewer(win.selectedIds.length === 1 ? win.selectedIds[0] : -1)
             return
         }
-        const startId = (anchorIndex >= 0 && anchorIndex < library.filtered.count)
-                        ? library.filtered.idAt(anchorIndex) : -1
-        win.openViewer(startId)
+        win.openViewer(win.focusedPhotoId())
+    }
+
+    // The photo the keyboard focus rests on, as a library id, or -1 when none.
+    // The grid and timeline track it as anchorIndex (a library.filtered row); the
+    // Albums view keeps its own avAnchor, a grid index that counts the album tiles
+    // ahead of the photos, so it is translated here rather than mirrored.
+    function focusedPhotoId() {
+        if (win.viewMode === "albums") {
+            const row = avAnchor - albumView.albumCount
+            if (row >= 0 && row < library.filtered.count)
+                return library.filtered.idAt(row)
+            return selectedIds.length === 1 ? selectedIds[0] : -1
+        }
+        return (anchorIndex >= 0 && anchorIndex < library.filtered.count)
+               ? library.filtered.idAt(anchorIndex) : -1
     }
 
     // Build the slideshow set for the grid/timeline: the selection when more than
