@@ -152,9 +152,11 @@ uses is about a thousand color conversions and bin updates, well under the
 0.45 ms of the pHash itself. So on a fresh import the signature is noise on
 top of the fingerprint pass. The real cost is the **upgrade**: a library
 with pHashes and no signatures must decode every photo once more, about the
-same 2.5 min of CPU for 20k photos as the first fingerprint pass, less where
-cached thumbnails serve (about 2 ms a file). That is accepted for the same
-reasons the first pass was: deferred, multi-threaded, non-modal.
+same 2.5 min of CPU for 20k photos as the first fingerprint pass. Thumbnails
+cached before this change cannot stand in for that decode (see *Color
+management*), so the upgrade pays the full price once; later passes read
+converted thumbnails where they exist (about 2 ms a file). That is accepted
+for the same reasons the first pass was: deferred, multi-threaded, non-modal.
 
 ## Decisions
 
@@ -185,6 +187,28 @@ Input is the oriented image `decodeForFingerprint` already produces, scaled
 to 32×32 the way the pHash path does (the same smooth downscale, so the two
 products see the same pixels). Names and photos must share one space: the
 name table below is defined in the same OKLCH coordinates the bins use.
+
+### Color management
+
+Nothing in the decode path touches `QColorSpace` today: a file with an
+embedded profile is read as raw sRGB numbers. pHash never noticed, because
+luminance barely moves. A color histogram does notice: iPhone photos are
+Display P3, and read as sRGB their reds and greens sit at the wrong chroma,
+sometimes under the wrong name. So the signature is always computed in
+sRGB:
+
+- `decodeForFingerprint` converts the decoded image with
+  `convertToColorSpace(QColorSpace::SRgb)` when its `colorSpace()` is valid
+  and not already sRGB, before anything is hashed or binned.
+- `makeThumbnail` does the same before writing the cache, so a cached
+  thumbnail is sRGB whatever the source was. This also fixes the grid and
+  the viewer, which draw thumbnails through Qt Quick and apply no profile
+  either.
+- The thumbnail cache key gains a version so that thumbnails written before
+  this change are not trusted: they regenerate on demand for display, and
+  the fingerprint pass decodes the original where no converted thumbnail
+  exists yet. A thumbnail with no profile information is treated as sRGB, as
+  it always was.
 
 ### Storage
 
@@ -288,11 +312,20 @@ four valid tiers; an unknown tier after a name or hex lists all five.
 **Color names.** The eleven basic color terms plus three that photo
 libraries lean on. Each is a soft region in OKLCH, not a point and not a
 hue: pink and red share a hue and differ in lightness and chroma; brown is
-dark orange; beige is light, low-chroma orange. Membership is 1 inside the
-core of the region, falls to 0 across a soft margin, and is **normalized so
-that a pure pixel of the color scores 1**, or every share drifts down and
-the thresholds lie. Low chroma overrides hue: below the chroma floor only
-`black`, `gray` and `white` apply.
+dark orange; beige is light, low-chroma orange. The names form a
+**partition of unity** over the bins: the table defines each name's core, a
+center and extents in OKLCH, and the membership of a bin in a name is
+derived by a soft nearest-core rule and then normalized per bin so that the
+memberships of all names sum to 1 for every bin. A bin at a core belongs
+wholly to that name; a bin between two cores splits between them. Nothing
+is nobody's: the hues between green and teal, or teal and blue, belong to
+their neighbors in proportion. Consequences the rest of the design relies
+on: a pure pixel of a color scores 1 for its name, so the thresholds mean
+what they say; a photo's shares across the names sum to 1, so `omapic
+colors` adds up to 100 and `accent` is a share of something whole; and
+every bin has a name for `topColors` to show. Low chroma overrides hue:
+below the chroma floor the partition is over `black`, `gray` and `white`
+alone, by lightness.
 
 | name | aliases | region (sketch; the table in `color.h` is the truth) |
 |---|---|---|
@@ -318,11 +351,17 @@ constants are fixed. Skin, sand and sunsets sit on the pink / orange / beige
 boundaries and will match two names at once at lower tiers; that is accepted
 and documented.
 
-**Hex colors** are a name with a narrow region: a soft radius in OKLab
-around the point, a constant (*builder's call*, about "the same color to
-the eye"), with the same normalization. The radius is not tiered; two axes
-at once (closeness and coverage) is where this stops being explainable, and
-a wider net is what the names are for.
+**Hex colors** are a weighting of their own, outside the partition: a soft
+falloff in OKLab around the point, 1 at the point and decaying with
+distance, with a scale constant. The constant is **not** "the same color to
+the eye". A photo of a wall painted that color spreads its pixels across
+lighting, shadow and JPEG noise, and a radius that tight would leave most of
+them outside; `color:#1e1e2e@most` would then match no real photo. The scale
+is calibrated to a target instead: a synthetic lit wall (a flat color with a
+lightness gradient and noise across it) and a handful of real photos of
+painted surfaces must clear `most` for their color's hex. The falloff is
+not tiered; two axes at once (closeness and coverage) is where this stops
+being explainable, and a wider net is what the names are for.
 
 **Node.** `NodeKind::Color` with:
 
@@ -503,8 +542,10 @@ text that list `is:, album:, cat:, like:` gain `color:`.
 - `tst_color`: bin geometry is a bijection (every index has a center, every
   center bins to its index); soft binning sums to 1 per pixel; a signature
   sums to 255; the chroma floor sends low-chroma pixels to achromatic bins
-  whatever their hue; `share` of a pure color against its own name is 1
-  within rounding and against a far name is 0; `intersection` is symmetric,
+  whatever their hue; the name memberships of every bin sum to 1 and a
+  bin at a core belongs wholly to its name; `share` of a pure color against
+  its own name is 1 within rounding and against a far name is 0, and a
+  photo's shares across all names sum to 1; `intersection` is symmetric,
   1 for identical signatures; the tier rule including the `accent` band, a
   share exactly on a threshold, and the null signature; the literal
   round-trips; every alias resolves to its name; `topColors` order.
@@ -513,7 +554,10 @@ text that list `is:, album:, cat:, like:` gain `color:`.
   `accent` for `beige` and `most` for `white`; a JPEG re-encode and a 50 %
   resize of a plasma image score `all` against the original; a mirror and a
   centered square crop score at least `most`; two different plasma images
-  score below `most`.
+  score below `most`; the synthetic lit wall clears `most` for its own hex
+  and falls below `some` for a hex a name away; an image tagged Display P3
+  bins the same as its sRGB conversion, and a thumbnail written by
+  `makeThumbnail` from it carries sRGB pixels.
 - `tst_oql`: parse, format and JSON round-trip for every reference form,
   alias canonicalization, `colour:` accepted and written as `color:`, 3-digit
   hex expansion, the `#` length rule's errors (16 digits included),
@@ -545,7 +589,9 @@ text that list `is:, album:, cat:, like:` gain `color:`.
 ## Left to the builder
 
 - The exact bin layout within 64–96 bins, the soft-binning kernel, the
-  chroma floor and the hex radius.
+  chroma floor, the nearest-core rule that derives the partition, and the
+  hex falloff's scale, the last set by the lit-wall target above and a few
+  real photos of painted surfaces.
 - The name regions' numbers. The names and aliases are the contract; the
   regions are calibrated against the XKCD survey and a labeled sample
   before the constants are fixed, using `omapic colors` on a real library.
