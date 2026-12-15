@@ -45,7 +45,7 @@ Rectangle {
     property var suggestionTags: []
     readonly property var aliasList: root.library ? root.library.tagAliases : []
     readonly property var implicationList: root.library ? root.library.tagImplications : []
-    // User tags only: an automatic name ("landscape") must not hide, grey out or
+    // User tags only: an automatic name ("landscape") must not hide, gray out or
     // disable a same-named user tag.
     readonly property var appliedLower: root.chips.filter(function (t) { return t.automatic !== true })
                                                   .map(function (t) { return t.name.toLowerCase() })
@@ -143,7 +143,7 @@ Rectangle {
         property string name: ""
         property int colorSlot: -1
         property string categoryName: ""
-        // An app-assigned tag: read-only, so grey with a leading icon and no tint.
+        // An app-assigned tag: read-only, so gray with a leading icon and no tint.
         property bool automatic: false
         property alias content: chipRow.data
         readonly property bool categorized: !automatic && colorSlot >= 0
@@ -152,7 +152,7 @@ Rectangle {
         height: 24
         width: outerRow.implicitWidth + (automatic ? 16 : 12)
         // Categorized tags carry their category's color; uncategorized ones keep a
-        // neutral grey border, matching the filter sidebar and the tag-info popover.
+        // neutral gray border, matching the filter sidebar and the tag-info popover.
         color: categorized ? Qt.alpha(tint, 0.18) : sys.alternateBase
         border.color: categorized ? tint : sys.mid
         HoverHandler { id: chipHover }

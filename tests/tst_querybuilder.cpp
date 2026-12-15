@@ -31,7 +31,7 @@
 // the validation verdict and the text that would be saved.
 namespace {
 
-// Fingerprint sets for the mock photos: the full frame and the centre square,
+// Fingerprint sets for the mock photos: the full frame and the center square,
 // the other windows fillers far from everything else used here.
 fingerprint::Set setOf(quint64 full, quint64 square)
 {
@@ -58,7 +58,7 @@ class MockLibrary : public QObject {
 public:
     MockLibrary()
     {
-        // Photo a: the reference; b: a.jpg's centre square as a full frame
+        // Photo a: the reference; b: a.jpg's center square as a full frame
         // (matches at close, not near); p: imported but not fingerprinted yet.
         m_vocab.addPhoto(kHashA, setOf(kFullA, kSquareA), QStringLiteral("a.jpg"));
         m_vocab.addPhoto(kHashB, setOf(kSquareA, kOther), QStringLiteral("b.jpg"));
@@ -309,8 +309,8 @@ void TestQueryBuilder::clickChip(int index, Qt::KeyboardModifiers mods)
     QTest::qWait(20);
     QQuickItem *c = chipItem(index);
     QVERIFY2(c, "no chip for that token");
-    const QPointF centre = c->mapToScene(QPointF(c->width() / 2, c->height() / 2));
-    QTest::mouseClick(m_window, Qt::LeftButton, mods, centre.toPoint());
+    const QPointF center = c->mapToScene(QPointF(c->width() / 2, c->height() / 2));
+    QTest::mouseClick(m_window, Qt::LeftButton, mods, center.toPoint());
     QTest::qWait(20);
 }
 

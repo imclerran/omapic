@@ -493,7 +493,7 @@ qint64 LibraryWorker::applyImportedTags(int photoId, const QString &path,
     if (side) {
         applyFlat(side->flat);
         applyCategorized(side->categorized);
-        // Trust omapic-private fields only in a sidecar that is recognisably ours
+        // Trust omapic-private fields only in a sidecar that is recognizably ours
         // (its contentHash is present).
         if (side->hasOmapicData && !side->contentHash.isEmpty()) {
             for (const QString &album : side->albums) {

@@ -23,7 +23,7 @@ photos, and be untouchable everywhere a tag can be *edited*.
 - Tags are always correct for the file as it is on disk now: assigned at
   import, backfilled for existing libraries, recomputed when a file is edited
   in place.
-- Visually distinct from user tags (grey, solid border, leading icon) and
+- Visually distinct from user tags (gray, solid border, leading icon) and
   grouped apart from them.
 
 ## Non-goals
@@ -128,7 +128,7 @@ bare name to an `_auto:` row).
   images, the existing ffprobe call for videos). Images: `QImageReader::size`,
   swapped when EXIF orientation is 5–8. Videos: stream width/height, swapped
   when the stream's rotation (side data `rotation` or tag `rotate`) is ±90 or
-  270. Builder's call: exact ffprobe fields, but rotation must be honoured.
+  270. Builder's call: exact ffprobe fields, but rotation must be honored.
 - `square` when `min(w,h) / max(w,h) >= 1 - kSquareTolerance`, with
   `kSquareTolerance = 0.03`. Else `portrait` when `h > w`, else `landscape`.
 - Unreadable dimensions: store `width = 0, height = 0` (not NULL, so the
@@ -181,8 +181,8 @@ Relocation and duplicate collapse need nothing: same content, same tags.
 ### UI
 
 **Chip style** (sidebar, details panel, query builder picker, triage sidebar
-chips): theme grey (`sys.mid`) solid 1px border, no tint, a 12px leading icon,
-same height and radius as other chips. Selected: grey fill, the same treatment
+chips): theme gray (`sys.mid`) solid 1px border, no tint, a 12px leading icon,
+same height and radius as other chips. Selected: gray fill, the same treatment
 uncategorized tags get today. Never a dotted border (that means "partial").
 No category tooltip. Icons, one per tag: photo (frame with mountain), video
 (frame with play triangle), portrait (tall rect), landscape (wide rect),

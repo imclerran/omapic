@@ -753,7 +753,7 @@ Item {
                         visible: chip.unmatchedParen
                         color: "#e06c75"
                     }
-                    // The reference thumbnail, centre-cropped as the grid crops; a
+                    // The reference thumbnail, center-cropped as the grid crops; a
                     // generic glyph for a # literal or a photo since removed.
                     Rectangle {
                         id: likeThumb

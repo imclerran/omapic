@@ -35,7 +35,7 @@ qint64 capturedAtEpoch(const QString &path, bool isVideo);
 // Metadata read in a single exiv2 pass on import: the capture time plus the
 // file's embedded keyword tags (XMP dc:subject / lr:hierarchicalSubject and
 // IPTC Keywords). Sharing one open with the date read keeps import cheap.
-// `categorized` entries are {category, tag}; `flat` are uncategorised keywords.
+// `categorized` entries are {category, tag}; `flat` are uncategorized keywords.
 struct ImportMetadata {
     qint64 takenAt = 0;
     QStringList flat;

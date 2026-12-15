@@ -142,7 +142,7 @@ struct AlbumInfo {
 // Albums view. Unlike a regular album it has no stored membership — a photo
 // belongs iff its tags currently match the query. `query` is the stored,
 // unexpanded tree (an album:<smart album> term is a reference node, expanded at
-// evaluation time); `tagIds` is the denormalised index of every tag id the
+// evaluation time); `tagIds` is the denormalized index of every tag id the
 // query mentions, kept in smart_album_tags so tag merges and deletions can find
 // the albums they affect.
 struct SmartAlbumInfo {

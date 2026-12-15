@@ -41,7 +41,7 @@ Item {
         anchors.margins: 4
         // Cropped thumbnails fill the card, so a distinct card color reads well.
         // Fitted thumbnails letterbox, so match the gallery background and let
-        // the empty space blend in rather than showing a grey box.
+        // the empty space blend in rather than showing a gray box.
         color: root.crop ? sys.alternateBase : sys.base
         border.color: root.selected ? root.accent : "transparent"
         border.width: 3

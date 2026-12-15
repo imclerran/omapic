@@ -34,7 +34,7 @@ private slots:
 
 private:
     // A scene with enough structure that crops and mirrors differ from the
-    // frame: a diagonal gradient with filled shapes at fixed, off-centre spots.
+    // frame: a diagonal gradient with filled shapes at fixed, off-center spots.
     static QImage scene(int w, int h, int variant = 0);
     static QImage reencoded(const QImage &img, int quality);
     static QImage mirrorOf(const QImage &img);
@@ -113,7 +113,7 @@ void TestPerceptualHash::mirrorIsZeroAgainstMirrorWindow()
 void TestPerceptualHash::cropMatchesThroughWindowsOnly()
 {
     const QImage orig = scene(1200, 800);
-    const QImage crop = orig.copy(200, 0, 800, 800); // the centred square
+    const QImage crop = orig.copy(200, 0, 800, 800); // the centered square
     const fingerprint::Set origSet = perceptualhash::hashSet(orig);
     const fingerprint::Set cropSet = perceptualhash::hashSet(crop);
     QVERIFY(fingerprint::distance(cropSet.h[0], origSet.h[0]) >= 10);

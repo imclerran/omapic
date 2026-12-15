@@ -10,7 +10,7 @@
 
 // Shared, Library-free media enumeration. Both the library scanner
 // (libraryworker.cpp) and the standalone viewer use this so the set of
-// recognised extensions and the .nomedia exclusion behave identically.
+// recognized extensions and the .nomedia exclusion behave identically.
 namespace mediascan {
 
 // File stats captured during the directory walk. The walk already stats every

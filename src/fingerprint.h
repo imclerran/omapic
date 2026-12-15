@@ -13,10 +13,10 @@
 // Perceptual fingerprints and the similarity tiers behind OQL's `like:`.
 //
 // A photo's fingerprint set is six 64-bit pHashes of one decoded image, in a
-// fixed order: the full frame, its horizontal mirror, the centre square, the
-// centre 4:5 and 16:9 windows, and an 85 % centred inset. The full frame is
+// fixed order: the full frame, its horizontal mirror, the center square, the
+// center 4:5 and 16:9 windows, and an 85 % centered inset. The full frame is
 // what `same` and `near` compare; the other five let `close` and the wider
-// tiers recognise crops and mirrored copies. A `like:#…` literal carries only
+// tiers recognize crops and mirrored copies. A `like:#…` literal carries only
 // the full frame (count 1).
 //
 // This header is part of the core library (no GUI/QML/database dependency):

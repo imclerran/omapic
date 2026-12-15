@@ -9,7 +9,7 @@ Let a user ask the library for photos that *look like* a given photo, with a
 graduated notion of how alike, and have the answer compose with everything
 OQL can already say. The canonical uses are "find the re-encoded copies and
 crops of this shot", "a smart album of every version of this picture", and
-"the near-duplicates I have not yet favourited":
+"the near-duplicates I have not yet favorited":
 
 ```
 like:3fa9c2                      near-duplicates of the photo whose content hash starts 3fa9c2
@@ -18,8 +18,8 @@ beach (like:3fa9c2@related)      shots of the same scene, within the beach tag
 ```
 
 Similarity here means **perceptual-hash** similarity: tolerant of scaling,
-recompression, format conversion, mild colour work and, by construction,
-centred crops. It does not mean semantic similarity ("other dogs"). That is a
+recompression, format conversion, mild color work and, by construction,
+centered crops. It does not mean semantic similarity ("other dogs"). That is a
 different feature with a model dependency and is out of scope.
 
 ## Goals
@@ -43,7 +43,7 @@ different feature with a model dependency and is out of scope.
 - Library-wide clustering ("group all near-duplicates"). That is an all-pairs
   problem with its own UI. Nothing here rules it out; the stored fingerprint is
   what it would run on.
-- Colour sensitivity. pHash works on luminance. A second, colour fingerprint is
+- Color sensitivity. pHash works on luminance. A second, color fingerprint is
   a possible later addition and is designed for (see *Approaches considered*).
 - A numeric threshold in the syntax (`@90`, `≤6 bits`). Raw distances are
   exposed read-only through `--explain` and `--json`; see *Threshold scale*.
@@ -88,7 +88,7 @@ different feature with a model dependency and is out of scope.
 and what a slider shows. Rejected: a 64-bit hash has 65 distances, the same
 image re-encoded moves 1–3 bits at random, so only about ten settings are
 distinguishable and only four or five mean different things to a person.
-Unrelated pairs centre on 50 %, so the whole useful range is 75–100. And the
+Unrelated pairs center on 50 %, so the whole useful range is 75–100. And the
 number welds a saved query to this hash at this width.
 
 **B. Raw Hamming distance**, `like:x@6`. Honest and conventional in the pHash
@@ -119,7 +119,7 @@ C when the photo is still in the library and falls back to D when it is not.
 
 ### Fingerprint
 
-**pHash (chosen)**: greyscale, 32×32, 2-D DCT, low-frequency 8×8 block minus
+**pHash (chosen)**: grayscale, 32×32, 2-D DCT, low-frequency 8×8 block minus
 DC, median threshold, 64 bits. About sixty lines, no dependency, and the one
 whose conventional thresholds the tiers are built on. **dHash** is simpler and
 noticeably worse in the loose tiers. **256-bit pHash** (16×16 block) is finer
@@ -128,18 +128,18 @@ to revisit since the JSON records the content hash the fingerprint came from.
 
 ### Crops
 
-Hash the **full frame squashed to 32×32** (standard). Hashing a centre square
-instead would fix one case (a centred square crop) and pay for it everywhere:
+Hash the **full frame squashed to 32×32** (standard). Hashing a center square
+instead would fix one case (a centered square crop) and pay for it everywhere:
 edge-different photos collide, a 16:9 frame is judged on 56 % of its pixels,
 and the tiers lose their calibration. Crop tolerance comes instead from
 storing a small *set* of fingerprints per photo, the full frame plus its
-mirror and four centred windows (see *Fingerprint set*), for 40 extra bytes a
+mirror and four centered windows (see *Fingerprint set*), for 40 extra bytes a
 photo. Because every photo carries the set, a crop is found from its original
 and the original from its crop.
 
-### Colour
+### Color
 
-A later colour fingerprint (coarse hue histogram or per-channel mean grid)
+A later color fingerprint (coarse hue histogram or per-channel mean grid)
 would be a second column beside `phash`, with tiers defined over the pair of
 distances. Not built now; designed for by keeping tiers as words.
 
@@ -164,7 +164,7 @@ addition. For 20k photos: import today is 1.5 min warm, 2 to 3 min on a cold
 SATA SSD; a 4-thread fingerprint pass is about 2.5 min of CPU on top. Hence
 the two decisions below: store the set (its marginal cost is noise) and run
 the pass deferred and multi-threaded (so import time and responsiveness are
-unchanged). On the same images the set earns its keep: a centred square crop
+unchanged). On the same images the set earns its keep: a centered square crop
 is 17.5 bits from the full-frame hash but 0.3 from the square window; a
 mirrored copy is 30.8 bits (random) from the full frame and 0 from the mirror
 window; a JPEG quality-50 re-encode is 0.3 bits.
@@ -286,7 +286,7 @@ no fingerprint yet".
 | tier | max differing bits | what it finds |
 |---|---|---|
 | `same` | 2 | the same picture: re-encodes, resizes, format conversions |
-| `near` | 5 | near-duplicates: light retouching, slight colour work, the adjacent burst frame |
+| `near` | 5 | near-duplicates: light retouching, slight color work, the adjacent burst frame |
 | `close` | 9 | edits of this photo: crops, watermarks, filters, heavy grading, a black-and-white version |
 | `related` | 13 | a different shot of the same subject or composition |
 | `loose` | 18 | a passing resemblance, for exploration |
@@ -363,10 +363,10 @@ this fixed order:
 
 1. full frame (`phash`; what `same` and `near` use);
 2. horizontal mirror;
-3. centre square;
-4. centre 4:5 window;
-5. centre 16:9 window;
-6. an 85 % centred inset (sheds a border or frame).
+3. center square;
+4. center 4:5 window;
+5. center 16:9 window;
+6. an 85 % centered inset (sheds a border or frame).
 
 A `like:` term carries the same six for its reference: read from the row
 when the term is made from a library photo (Find similar, a typed or pasted
@@ -378,9 +378,9 @@ photo's full frame, so a crop or mirror is never reported as the same
 picture. `close` and outward take the minimum over the reference's six
 against the photo's full frame **and** the reference's full frame against the
 photo's six: eleven popcounts, covering both directions. A library photo that
-is a centred crop of the reference matches through the reference's windows;
+is a centered crop of the reference matches through the reference's windows;
 the uncropped original of a cropped reference matches through the original's
-windows. Off-centre crops are not covered and are not promised.
+windows. Off-center crops are not covered and are not promised.
 
 ### Evaluation
 
@@ -440,12 +440,12 @@ the chip shows a larger preview and the file name.
 *Layout.* One pill, the existing 24 px chip in `QueryBuilder.qml`, read left
 to right: the negation mark when negated, then one label, then the thumbnail
 as a trailing element. The composer's chips have no icon today (the `Chip`
-component is a centred label; the automatic-tag icon lives on sidebar and
+component is a centered label; the automatic-tag icon lives on sidebar and
 picker chips), so the thumbnail is a new element, not a reuse of a slot. The
 label starts after the usual 7 px left padding, in the same 12 px monospace
 run as every predicate chip, with key, prefix and tier as one piece of text,
 not separately styled parts; `album:Trip` is one label and so is this. The
-thumbnail follows 4 px after the label: 16 px square, centre-cropped as the
+thumbnail follows 4 px after the label: 16 px square, center-cropped as the
 grid crops, 2 px corner radius, inset 6 px from the pill's right end (at that
 inset a 16 px square clears the pill's curved end; an 18 px square would
 not). Width is label plus 7 + 4 + 16 + 6 px. The thumbnail is informative,
@@ -458,7 +458,7 @@ Backspace turns it back into text. Enter keeps its existing meaning (with a
 selection it clears the selection). The tier popover opens from a second
 click on the already selected chip, or from `@` while it is selected, the
 same key-on-selected-chip idiom as `-` for NOT; it never opens on the first
-click, so the chip does not behave unlike its neighbours. The
+click, so the chip does not behave unlike its neighbors. The
 popover shows five rows, the current one marked, the live match count under
 them. Each row pairs the tier word with a short detail in the register of the
 builder's existing predicate rows ("in Favorites", "taller than wide"); the
@@ -472,7 +472,7 @@ longer descriptions in the tier table are for the README, not the UI:
 | `related` | same scene, different shot |
 | `loose` | passing resemblance |
 
-The Enter / Tab / negate / select behaviours are those of any predicate chip.
+The Enter / Tab / negate / select behaviors are those of any predicate chip.
 
 **Typing `like:` by hand.** The suggestion dropdown offers "the selected
 photo(s)" when the gallery has a selection (one row per photo, thumbnail and
@@ -537,7 +537,7 @@ here so the node design accommodates it; not built in this change.
 - `tst_perceptualhash`: synthetic images (gradients, plasma, checkerboards).
   A JPEG re-encode and a 50 % resize land within 3 bits; a mirror lands far
   from the original but within `close` of the mirror reference hash; a
-  centred square crop and a border crop keeping the central 80 % both land
+  centered square crop and a border crop keeping the central 80 % both land
   within `close` through the window set; two different images land past 20;
   the set order is fixed; the decode helper prefers a cached thumbnail of at
   least 128 px on the short side and skips a 4:1 panorama's 384-box one.
@@ -575,7 +575,7 @@ here so the node design accommodates it; not built in this change.
 - Internal names, the DCT implementation (a straightforward separable
   float DCT is fine at 32×32), and whether the backfill batches commits
   (follow the dimensions precedent).
-- The exact window geometry for the reference set, as long as a centred
+- The exact window geometry for the reference set, as long as a centered
   square crop of a 3:2 frame matches at `close`.
 - Popover layout (row height, where it anchors, how the match count is
   drawn). The chip's own geometry is fixed above.

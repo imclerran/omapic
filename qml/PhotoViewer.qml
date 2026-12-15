@@ -158,7 +158,7 @@ Window {
             width: root.natW * root.zoom
             height: root.natH * root.zoom
             fillMode: Image.Stretch // exact aspect: width/height derive from natW/natH
-            autoTransform: true     // honour EXIF orientation, like the thumbnails
+            autoTransform: true     // honor EXIF orientation, like the thumbnails
             asynchronous: true
             cache: true
             smooth: true

@@ -298,7 +298,7 @@ struct Piece {
 };
 
 // Whether a name must be quoted on its own account, regardless of what follows
-// it: because it starts with the syntax the parser honours at a term start,
+// it: because it starts with the syntax the parser honors at a term start,
 // looks like a predicate, or contains a character that would end the term.
 bool needsQuoteAlone(const QString &name, bool prefixed)
 {

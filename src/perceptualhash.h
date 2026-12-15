@@ -26,8 +26,8 @@ constexpr int kMinSourcePx = 128;
 quint64 hash(const QImage &oriented);
 
 // The six fingerprints of fingerprint::Set, in order, from one decoded image:
-// full frame, horizontal mirror, centre square, centre 4:5 and 16:9 windows
-// (in the image's own orientation), an 85 % centred inset. Null image -> an
+// full frame, horizontal mirror, center square, center 4:5 and 16:9 windows
+// (in the image's own orientation), an 85 % centered inset. Null image -> an
 // empty set.
 fingerprint::Set hashSet(const QImage &oriented);
 

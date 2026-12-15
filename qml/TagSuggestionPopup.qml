@@ -65,7 +65,7 @@ Popup {
     palette.dark: sys.dark
     palette.light: sys.light
 
-    // The dot beside a tag row: the category's color, or the neutral grey for an
+    // The dot beside a tag row: the category's color, or the neutral gray for an
     // uncategorized tag (so every row carries a dot, aligned).
     function swatchColor(slot) {
         return (pop.categoryColorFn && slot !== undefined && slot !== null && slot >= 0)

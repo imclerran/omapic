@@ -32,7 +32,7 @@
 //
 // What the tool does depends only on its arguments, its environment variables
 // and the library: it never reads the gallery's saved settings (QSettings),
-// which are incidental UI state. The one piece of library state it honours is
+// which are incidental UI state. The one piece of library state it honors is
 // which folders are enabled, because that lives in the database (see
 // --include-disabled).
 //
@@ -40,7 +40,7 @@
 // the OMAPIC_LIBRARY environment variable is used, and without that the
 // gallery's own library ($XDG_DATA_HOME/omapic/library.db).
 //
-// A subcommand's long options are recognised anywhere before `--`, before or
+// A subcommand's long options are recognized anywhere before `--`, before or
 // after the query has started (`omapic query beach --count`); an unknown
 // `--long` argument is a usage error. Short options (-0, -h) count only before
 // the query, because a term like `-0` is valid OQL (NOT the tag "0"); so is
@@ -88,7 +88,7 @@ struct Options {
     bool allCopies = false;       // keep duplicate copies (by content hash)
     bool includeDisabled = false; // include photos under disabled folders
     bool fullscreen = false;
-    // Slideshow flags. Every behaviour is off unless its flag is given.
+    // Slideshow flags. Every behavior is off unless its flag is given.
     double intervalSecs = 4.0;
     bool shuffle = false;
     bool shuffleFolders = false;

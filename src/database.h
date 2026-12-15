@@ -189,7 +189,7 @@ public:
     // A smart album is a stored query tree (schema v17+: JSON in smart_albums.query,
     // see oql::toJson), kept in its own tables, not in the tag system. Membership
     // is evaluated live against a photo's tags, so there is nothing in photo_tags.
-    // smart_album_tags is a denormalised index of the tag ids each query mentions,
+    // smart_album_tags is a denormalized index of the tag ids each query mentions,
     // so mergeTagInto / deleteTag can find the queries they must rewrite.
     QVector<SmartAlbumInfo> smartAlbums();        // all, by name
     SmartAlbumInfo smartAlbum(int id);            // one row (for the edit dialog)
@@ -289,7 +289,7 @@ public:
     // files — videos, big RAWs — are fingerprinted from the first and last
     // kSampleChunk bytes plus the exact size, which is ~constant-time regardless
     // of length; the result is prefixed "s1:" so the two schemes never collide
-    // and the sampled ones are recognisable. A byte-identical file always yields
+    // and the sampled ones are recognizable. A byte-identical file always yields
     // the same fingerprint, so content matching (moves, re-adds, dedup) is
     // preserved; only an edit confined to the middle of a huge file that keeps
     // the head, tail, and size identical could go unnoticed — unreachable for

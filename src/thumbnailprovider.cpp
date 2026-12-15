@@ -93,7 +93,7 @@ QImage makeThumbnail(const QString &rawId, const QString &cacheDir, int box)
         return makeVideoThumbnail(path, cachePath, box);
 
     QImageReader reader(path);
-    reader.setAutoTransform(true); // honour EXIF orientation
+    reader.setAutoTransform(true); // honor EXIF orientation
     const QSize orig = reader.size();
     if (orig.isValid()) {
         const QSize target = orig.scaled(box, box, Qt::KeepAspectRatio);

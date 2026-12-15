@@ -55,7 +55,7 @@ void TestSidecar::splitHierarchicalCases()
 {
     // Lightroom uses '|'; digiKam/Microsoft use '/'. First component is the
     // category, the rest (rejoined with '/') is the tag; a lone component is an
-    // uncategorised tag.
+    // uncategorized tag.
     QCOMPARE(sidecar::splitHierarchical(QStringLiteral("Places|Spain")),
              sidecar::CategorizedTag(QStringLiteral("Places"), QStringLiteral("Spain")));
     QCOMPARE(sidecar::splitHierarchical(QStringLiteral("People/Family/Mum")),

@@ -79,7 +79,7 @@ class Library : public QObject {
                    NOTIFY rememberedRemovedCountChanged)
     // The free OQL query currently applied to the gallery (the builder's Apply),
     // in canonical text; empty when none. It narrows every view on top of the
-    // sidebar selection and the search, and the album tiles honour it too.
+    // sidebar selection and the search, and the album tiles honor it too.
     Q_PROPERTY(QString advancedQuery READ advancedQuery NOTIFY advancedQueryChanged)
 
 public:
