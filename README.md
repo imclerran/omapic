@@ -9,6 +9,7 @@ A photo and video gallery for [Omarchy](https://omarchy.org), built around taggi
 - **Tag rules** — "if *beach*, then also *vacation*." Set it once and it applies across your whole library, and to everything you tag from then on.
 - **Tag aliases** — teach a second name to mean an existing tag ("forests" → *forest*). Typing the alias anywhere — tagging, search, import — applies the canonical tag, and aliasing a name that's already a tag merges the two.
 - **Albums, Favorites, and Smart Albums** — star favorites, build albums by hand, or save a query as a smart album that keeps itself up to date — pick a set of tags, or write anything the [query language](#query-language-oql) can say.
+- **Find similar** — right-click a photo to narrow the gallery to its re-encodes, crops and mirrored copies, or to other shots of the same scene; save it as a smart album; or write it yourself as `like:3fa9c2@close`.
 - **Automatic tags** — every item is tagged `photo` or `video` and `portrait`, `landscape` or `square` from its display size; filter on them or query `is:portrait`.
 - **Drill into tags by folder** — pick a tag and the folder view narrows to just the folders that contain it.
 - **Forgiving search** — find tags without worrying about case or accents ("cafe" finds "café").
@@ -44,7 +45,12 @@ it; update Omapic (or restore a backup) to open it again. Before a non-trivial
 `~/.local/share/omapic/library.db.bak-v<N>` (the two most recent are kept), so
 there's always a pre-upgrade copy to fall back on. The first launch after upgrading
 to a version with automatic tags reads every photo's dimensions once (videos via
-`ffprobe`) under "Preparing library…".
+`ffprobe`) under "Preparing library…". The first launch after upgrading to a
+version with **Find similar** fingerprints every photo once, in the background
+on all cores, reading cached thumbnails where it can; "Fingerprinting photos…"
+shows in the status bar while the gallery stays usable, and `like:` queries fill
+in as the pass runs. Later imports and rescans are followed by the same pass
+for the new files.
 
 ## Query language (OQL)
 
@@ -65,6 +71,8 @@ current tag selection (see [Advanced queries](#advanced-queries) below).
 | `is:portrait`, `is:landscape`, `is:square` | automatic tag: by display size, with photo EXIF and video rotation applied; `square` is within 3% of 1:1 |
 | `album:<name>` | in an album or a smart album, by name |
 | `cat:<name>` | has any tag in that category; `-cat:<name>` means none |
+| `like:<photo>` | looks like that photo, by perceptual fingerprint. The photo is named by a prefix of its content hash (`like:3fa9c2`, what Find similar and the builder write), by its path (`like:"IMG_0042.jpg"`, command line only) or as a fingerprint literal (`like:#<hex>`, which outlives the photo). |
+| `like:<photo>@<tier>` | how alike, loosest last: `same` (re-encodes and resizes), `near` (near-duplicates; the default when no tier is given), `close` (crops, mirrors and edits), `related` (same scene, different shot), `loose` (passing resemblance). A photo whose fingerprint hasn't been computed yet matches no `like:` term. |
 
 NOT binds tightest, then OR, then AND: `beach sunset | sunrise` means
 `beach (sunset | sunrise)`. There are no word operators (`AND`, `OR`, `NOT`),
@@ -73,7 +81,7 @@ because they could be tag names.
 Names are matched by **longest match**, ignoring case and accents, so names
 with spaces and parentheses need no quoting: `dinner (2019)` is one tag if such a
 tag exists, `Star Wars: Episode IV` is a tag (a colon only starts a predicate
-after `is`, `album` or `cat`), and `dark forest` is the tag of that name when
+after `is`, `album`, `cat` or `like`), and `dark forest` is the tag of that name when
 there is one, else the two tags `dark` and `forest`. Aliases work too and
 resolve to their tag. Syntax wins at the start of a term, so a name that starts
 with `-` or `(` must be quoted: `"-20 °C"`, `"(untitled)"`. An unknown name is
@@ -91,8 +99,8 @@ one character a query can't quote), so Omapic turns it into `“`/`”`.
 **Advanced…** at the bottom of the tag sidebar opens the query builder,
 pre-filled with the current selection (`a b` or `a | b`). The smart-album
 dialog is the same builder with a name field. A query is a row of chips — tags,
-`is:` / `album:` / `cat:` predicates, parentheses and `|` bars, any of them
-negated — with the result count updating live underneath. **Apply** (or Enter)
+`is:` / `album:` / `cat:` / `like:` predicates, parentheses and `|` bars, any
+of them negated — with the result count updating live underneath. **Apply** (or Enter)
 narrows the gallery to the matches on top of the sidebar selection and the
 search, shown as a strip above the photos with Edit… and ✕ to lift it, and the
 tag sidebar narrows to the tags on the matching photos, as it does inside a
@@ -111,6 +119,12 @@ folder or an album; **Save as smart album…** keeps the query instead.
   turns it back into text; **Shift+arrows** select a range; **-** on a selected
   chip toggles NOT; **|** inserts an OR; **Ctrl+C** copies the selection as text
   and **Ctrl+V** pastes text as chips, highlighting anything it couldn't resolve.
+- A `like:` chip shows the photo's hash prefix, its tier and a thumbnail of
+  the reference. Clicking the selected chip again, or pressing **@** with it
+  selected, opens a popover of the five tiers with the match count for each.
+  Typing `like:` offers the photos selected in the gallery; **Find similar…**
+  in a photo's context menu applies `like:<prefix>` directly, without the
+  dialog.
 - **Text** switches to the raw query for editing by hand; **Chips** switches back.
 
 ## Command line
@@ -125,10 +139,13 @@ omapic query --count is:untagged                   # just the number
 omapic query --json --sort date 'album:Trip'       # id, path, name, tags, takenAt, favorite, video, auto
 omapic query --jsonl 'is:fav'                      # the same, one object per line
 omapic query -0 'cat:Place' | xargs -0 cp -t ~/places/
+omapic query 'like:3fa9c2@close -is:fav'          # looks like that photo (see the OQL table)
+omapic query --jsonl 'like:"IMG_0042.jpg"'         # a reference by path; adds a similarity field
+omapic phash photo.jpg                             # the fingerprint literal, for like:#...
 omapic query --explain 'dark forest'               # how the query was read (exit 0 if it parses)
 omapic query --strict 'dark forest'                # error out instead of guessing at names
 omapic tags | albums | categories                  # names, one per line (for completion)
-omapic predicates is                               # the is: values (for completion)
+omapic predicates is|like                          # the is: values, or the like: forms and tiers
 omapic tags --counts                               # name, tab, number of photos
 omapic albums --json                               # name, smart, count, query
 omapic view 'is:fav'                               # open the matches in the viewer
@@ -139,7 +156,14 @@ omapic completion zsh                              # a completion script (see be
 
 `--json` prints an indented array and `--jsonl` one compact object per line,
 with the same fields; `takenAt` is UTC with a `Z` suffix
-(`2024-06-01T18:30:00Z`), or null when unknown. `tags`, `albums` and
+(`2024-06-01T18:30:00Z`), or null when unknown. When the query holds exactly
+one `like:` term, each object also carries `similarity: {distance, tier}` — the
+Hamming distance (0–64) of the photo from the reference, and the tightest tier
+it falls within, or null past `loose`. `phash` prints one fingerprint literal
+per file (`--json` gives `{path, fingerprint}` objects), ready to paste after
+`like:#`; a reference by path that isn't in the library is fingerprinted on the
+spot, so `omapic query 'like:"Downloads/new.jpg"'` finds the copies you
+already have. `tags`, `albums` and
 `categories` print one name per line, or with `--counts` each name followed by
 a tab and its number of photos, or with `--json` / `--jsonl` objects: tags
 `{name, category, count, aliases}` (category null when it has none), albums
@@ -188,9 +212,11 @@ arguments: open a file literally named `query` with `omapic ./query` or
 
 Parse errors are shown with a caret under the offending span and "did you
 mean" suggestions, and a reading that depended on your tags (`dark forest`
-split into two tags because no tag has that name) is noted on stderr. With
-`--strict`, such a reading — and a smart album whose query mentions a deleted
-name or refers back to itself — is an error instead (exit 2), so a script
+split into two tags because no tag has that name) is noted on stderr, and
+`--explain` says how a `like:` reference was read and how many photos have no
+fingerprint yet and so can't match. With `--strict`, such a reading — a smart
+album whose query mentions a deleted name or refers back to itself, or
+fingerprints still pending — is an error instead (exit 2), so a script
 never silently runs a different query than it meant; quote the names
 (`"dark forest"`, or `"dark" "forest"`) to say which reading you want. Exit
 codes: 0 something matched (for `--explain`: the query parses), 1 nothing
@@ -203,8 +229,9 @@ the app once to upgrade it.
 `omapic completion zsh|bash|fish` prints a completion script for the shell.
 It completes the subcommands, each one's options (and the values of `--sort`),
 and query words: tag names by default, album names after `album:`, category
-names after `cat:`, and the `is:` values — all fetched from omapic as you type
-(`omapic tags --tsv`, `omapic predicates is --tsv`, …), so `OMAPIC_LIBRARY` and
+names after `cat:`, the `is:` values, files after `like:` and the tiers after
+`like:…@` — all fetched from omapic as you type (`omapic tags --tsv`,
+`omapic predicates is --tsv`, …), so `OMAPIC_LIBRARY` and
 a `--library` already on the line are honoured and the vocabulary never goes
 stale. zsh and fish show each tag's category and photo count next to it. Names
 with spaces or shell characters are inserted quoted.
