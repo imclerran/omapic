@@ -10,9 +10,12 @@
 #include "oqlsyntax.h"
 
 #include <QChar>
+#include <QStringView>
 #include <QVector>
 
 #include <algorithm>
+
+#include "fingerprint.h"
 
 namespace oql {
 namespace {
@@ -432,8 +435,126 @@ private:
         case syntax::Predicate::Cat:
             return parseNamePredicate(start, valueStart, {NameKind::Category},
                                       QStringLiteral("category"), out);
+        case syntax::Predicate::Like:
+            return parseLike(start, valueStart, out);
         }
         return false;
+    }
+
+    // The five tier words, for messages and suggestions.
+    static QStringList tierWords()
+    {
+        QStringList words;
+        for (fingerprint::Tier t : fingerprint::allTiers())
+            words.append(fingerprint::tierName(t));
+        return words;
+    }
+
+    // like:<ref>[@<tier>]. The reference is a quoted path, `#` + 16 hex, or a
+    // content-hash prefix of at least kLikeMinPrefix hex characters; the tier
+    // is optional and defaults to near. The whole term is one word (the
+    // reference and the tier contain no boundary characters), so the span of
+    // every error is the term.
+    bool parseLike(int start, int valueStart, Operand &out)
+    {
+        QString ref;      // the reference as typed, without the tier
+        QString tierText; // after the '@', when present
+        bool hasAt = false;
+        int end = valueStart;
+        const bool quotedPath = valueStart < m_text.size() && m_text.at(valueStart) == QLatin1Char('"');
+        if (quotedPath) {
+            const int close = m_text.indexOf(QLatin1Char('"'), valueStart + 1);
+            if (close < 0)
+                return fail({valueStart, int(m_text.size()) - valueStart},
+                            QStringLiteral("Missing closing quote"));
+            ref = m_text.mid(valueStart + 1, close - valueStart - 1);
+            end = close + 1;
+            if (end < m_text.size() && m_text.at(end) == QLatin1Char('@')) {
+                hasAt = true;
+                const int we = wordEnd(end + 1);
+                tierText = m_text.mid(end + 1, we - end - 1);
+                end = we;
+            }
+        } else {
+            end = wordEnd(valueStart);
+            const QString word = m_text.mid(valueStart, end - valueStart);
+            const int at = word.indexOf(QLatin1Char('@'));
+            hasAt = at >= 0;
+            ref = hasAt ? word.left(at) : word;
+            tierText = hasAt ? word.mid(at + 1) : QString();
+        }
+        const Span span{start, end - start};
+        const QString typedRef = m_text.mid(start, (hasAt ? m_text.lastIndexOf(QLatin1Char('@'), end - 1) : end) - start);
+
+        if (ref.isEmpty())
+            return fail(span, QStringLiteral("Expected a photo after \"like:\""), quotedTagSuggestion(start));
+
+        fingerprint::Tier tier = fingerprint::kDefaultTier;
+        if (hasAt) {
+            QStringList sugg;
+            for (const QString &w : tierWords())
+                sugg.append(typedRef + QLatin1Char('@') + w);
+            QStringList words = tierWords();
+            const QString last = words.takeLast();
+            if (tierText.isEmpty())
+                return fail(span, QStringLiteral("Expected %1 or %2 after \"@\"")
+                                      .arg(words.join(QStringLiteral(", ")), last), sugg);
+            if (!fingerprint::tierFromName(foldName(tierText), tier))
+                return fail(span, QStringLiteral("Unknown tier %1: one of %2 or %3")
+                                      .arg(quoted(tierText), words.join(QStringLiteral(", ")), last), sugg);
+        }
+
+        PhotoEntry photo;
+        if (quotedPath) {
+            const PhotoLookup lookup = m_vocab.resolvePhotoPath(ref);
+            if (lookup.status != PhotoLookup::Unique)
+                return fail(span, QStringLiteral("Unknown photo %1").arg(quoted(ref)));
+            photo = lookup.photo;
+        } else if (ref.startsWith(QLatin1Char('#'))) {
+            if (!fingerprint::fromHex(QStringView(ref).mid(1), photo.set.h[0]))
+                return fail(span, QStringLiteral("Fingerprint literal needs 16 hex characters"));
+            photo.set.count = 1;
+        } else {
+            const QString prefix = ref.toLower();
+            const bool hex = std::all_of(prefix.cbegin(), prefix.cend(), [](QChar c) {
+                return (c >= QLatin1Char('0') && c <= QLatin1Char('9')) || (c >= QLatin1Char('a') && c <= QLatin1Char('f'));
+            });
+            if (!hex)
+                return fail(span, QStringLiteral("Unknown photo %1").arg(quoted(ref)), quotedTagSuggestion(start));
+            if (prefix.size() < syntax::kLikeMinPrefix)
+                return fail(span, QStringLiteral("Photo reference needs at least %1 characters").arg(syntax::kLikeMinPrefix));
+            const PhotoLookup lookup = m_vocab.resolvePhotoPrefix(prefix);
+            if (lookup.status == PhotoLookup::Ambiguous) {
+                QStringList sugg;
+                for (const QString &c : lookup.candidates)
+                    sugg.append(syntax::kLikeKey + QLatin1Char(':') + c);
+                return fail(span, QStringLiteral("Ambiguous photo %1: matches %2 photos, use more characters")
+                                      .arg(quoted(ref)).arg(lookup.candidates.size()), sugg);
+            }
+            if (lookup.status == PhotoLookup::None) {
+                // Near misses: the photos a shorter prefix would have found.
+                QStringList sugg;
+                for (int len = prefix.size() - 1; len >= 4 && sugg.isEmpty(); --len) {
+                    const PhotoLookup shorter = m_vocab.resolvePhotoPrefix(prefix.left(len));
+                    if (shorter.status == PhotoLookup::Unique)
+                        sugg.append(syntax::kLikeKey + QLatin1Char(':')
+                                    + m_vocab.uniquePrefix(shorter.photo.contentHash, syntax::kLikeFormatPrefix));
+                    else
+                        for (const QString &c : shorter.candidates)
+                            sugg.append(syntax::kLikeKey + QLatin1Char(':') + c);
+                }
+                while (sugg.size() > kMaxSuggestions)
+                    sugg.removeLast();
+                return fail(span, QStringLiteral("Unknown photo %1").arg(quoted(ref)), sugg);
+            }
+            photo = lookup.photo;
+        }
+
+        m_pos = end;
+        Node n = Node::similar(photo.set, tier, photo.contentHash, photo.name);
+        n.span = span;
+        out = {n, {}};
+        return true;
     }
 
     // album:<name> / cat:<name>. Tries each kind in order and keeps the longest
@@ -631,6 +752,54 @@ QVector<Token> tokenize(const QString &text, const Vocabulary &vocab)
                 if (autoId >= 0) {
                     makeAutoPredicate(t, autoId);
                     ok = true;
+                }
+            } else if (spec.pred == syntax::Predicate::Like) {
+                // The parser's reading without its error reporting: a quoted
+                // path, a # literal or a hash prefix, then an optional @tier.
+                QString ref, tierText;
+                bool hasAt = false;
+                const bool quotedPath = valueStart < n && text.at(valueStart) == QLatin1Char('"');
+                if (quotedPath) {
+                    const int close = int(text.indexOf(QLatin1Char('"'), valueStart + 1));
+                    end = close < 0 ? n : close + 1;
+                    ref = text.mid(valueStart + 1, (close < 0 ? n : close) - valueStart - 1);
+                    if (close >= 0 && end < n && text.at(end) == QLatin1Char('@')) {
+                        hasAt = true;
+                        const int we = wordEnd(end + 1);
+                        tierText = text.mid(end + 1, we - end - 1);
+                        end = we;
+                    }
+                    ok = close >= 0;
+                } else {
+                    end = wordEnd(valueStart);
+                    const QString word = text.mid(valueStart, end - valueStart);
+                    const int at = word.indexOf(QLatin1Char('@'));
+                    hasAt = at >= 0;
+                    ref = hasAt ? word.left(at) : word;
+                    tierText = hasAt ? word.mid(at + 1) : QString();
+                    ok = true;
+                }
+                if (ok && hasAt)
+                    ok = fingerprint::tierFromName(foldName(tierText), t.tier);
+                if (ok) {
+                    PhotoLookup lookup;
+                    if (quotedPath) {
+                        lookup = vocab.resolvePhotoPath(ref);
+                        t.value = ref;
+                    } else if (ref.startsWith(QLatin1Char('#'))) {
+                        lookup.status = fingerprint::fromHex(QStringView(ref).mid(1), lookup.photo.set.h[0])
+                            ? PhotoLookup::Unique : PhotoLookup::None;
+                        lookup.photo.set.count = 1;
+                        t.value = ref.toLower();
+                    } else if (ref.size() >= syntax::kLikeMinPrefix) {
+                        lookup = vocab.resolvePhotoPrefix(ref.toLower());
+                        t.value = ref.toLower();
+                    }
+                    ok = lookup.status == PhotoLookup::Unique;
+                    if (ok) {
+                        t.contentHash = lookup.photo.contentHash;
+                        t.pending = lookup.photo.set.isNull();
+                    }
                 }
             } else {
                 const QVector<NameKind> kinds = spec.pred == syntax::Predicate::Album

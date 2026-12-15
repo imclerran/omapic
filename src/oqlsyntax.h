@@ -22,7 +22,7 @@ inline bool isBoundary(QChar c)
 // The predicate keys. A colon starts a predicate only when the text before it
 // is one of these (case-insensitively), so `Star Wars: Episode IV` is a plain
 // tag. The table is the one place to extend when type:/date:/name: arrive.
-enum class Predicate { Is, Album, Cat };
+enum class Predicate { Is, Album, Cat, Like };
 struct PredicateSpec {
     const char *key;
     Predicate pred;
@@ -31,10 +31,16 @@ inline const PredicateSpec kPredicates[] = {
     {"is", Predicate::Is},
     {"album", Predicate::Album},
     {"cat", Predicate::Cat},
+    {"like", Predicate::Like},
 };
 inline const QString kIsKey = QStringLiteral("is");
 inline const QString kAlbumKey = QStringLiteral("album");
 inline const QString kCatKey = QStringLiteral("cat");
+inline const QString kLikeKey = QStringLiteral("like");
+// The least a like: content-hash prefix may have, and what the formatter
+// writes when that many are unique.
+constexpr int kLikeMinPrefix = 6;
+constexpr int kLikeFormatPrefix = 8;
 inline const QString kFavValue = QStringLiteral("fav");
 inline const QString kUntaggedValue = QStringLiteral("untagged");
 

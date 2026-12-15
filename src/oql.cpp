@@ -79,11 +79,88 @@ QStringList MapVocabulary::names(NameKind kind) const
     return table(kind).allNames;
 }
 
+namespace {
+
+// The hex part of a content hash: what follows the "s1:" marker of a sampled
+// hash, else the whole string.
+QString hashHexPart(const QString &hash)
+{
+    return hash.startsWith(QLatin1String("s1:")) ? hash.mid(3) : hash;
+}
+
+} // namespace
+
+void MapVocabulary::addPhoto(const QString &contentHash, const fingerprint::Set &set, const QString &name)
+{
+    for (PhotoEntry &p : m_photos) {
+        if (p.contentHash == contentHash) { // a duplicate: same content, one entry
+            p.set = set;
+            return;
+        }
+    }
+    m_photos.append({contentHash, name, set});
+}
+
+PhotoLookup MapVocabulary::resolvePhotoPrefix(const QString &hexPrefix) const
+{
+    PhotoLookup out;
+    const QString prefix = hexPrefix.toLower();
+    if (prefix.isEmpty())
+        return out;
+    QVector<const PhotoEntry *> hits;
+    for (const PhotoEntry &p : m_photos) {
+        if (hashHexPart(p.contentHash).toLower().startsWith(prefix))
+            hits.append(&p);
+    }
+    if (hits.isEmpty())
+        return out;
+    if (hits.size() == 1) {
+        out.status = PhotoLookup::Unique;
+        out.photo = *hits.first();
+        return out;
+    }
+    out.status = PhotoLookup::Ambiguous;
+    for (const PhotoEntry *p : hits)
+        out.candidates.append(uniquePrefix(p->contentHash, syntax::kLikeFormatPrefix));
+    return out;
+}
+
+bool MapVocabulary::photoByHash(const QString &contentHash, PhotoEntry &out) const
+{
+    for (const PhotoEntry &p : m_photos) {
+        if (p.contentHash == contentHash) {
+            out = p;
+            return true;
+        }
+    }
+    return false;
+}
+
+QString MapVocabulary::uniquePrefix(const QString &contentHash, int minLen) const
+{
+    const QString hex = hashHexPart(contentHash).toLower();
+    for (int len = qMax(1, minLen); len < hex.size(); ++len) {
+        const QString prefix = hex.left(len);
+        int shared = 0;
+        for (const PhotoEntry &p : m_photos) {
+            if (hashHexPart(p.contentHash).toLower().startsWith(prefix))
+                ++shared;
+        }
+        if (shared <= 1)
+            return prefix;
+    }
+    return hex;
+}
+
 // --- Node ------------------------------------------------------------------------
 
 bool Node::operator==(const Node &o) const
 {
-    if (kind != o.kind || id != o.id || name != o.name || children != o.children)
+    if (kind != o.kind || children != o.children)
+        return false;
+    if (kind == NodeKind::Similar) // the full frame and the tier; windows, hash and name are hints
+        return set.isNull() == o.set.isNull() && set.full() == o.set.full() && tier == o.tier;
+    if (id != o.id || name != o.name)
         return false;
     return kind != NodeKind::Missing || was == o.was;
 }
@@ -144,6 +221,18 @@ Node Node::missing(const QString &name, NameKind was)
     n.kind = NodeKind::Missing;
     n.name = name;
     n.was = was;
+    return n;
+}
+
+Node Node::similar(const fingerprint::Set &set, fingerprint::Tier tier, const QString &contentHash,
+                   const QString &name)
+{
+    Node n;
+    n.kind = NodeKind::Similar;
+    n.set = set;
+    n.tier = tier;
+    n.contentHash = contentHash;
+    n.name = name;
     return n;
 }
 
@@ -308,6 +397,22 @@ void emitNode(const Node &n, QVector<Piece> &out, const Vocabulary &vocab)
     case NodeKind::Untagged:
         out.append({syntax::kIsKey + QLatin1Char(':') + syntax::kUntaggedValue, false});
         break;
+    case NodeKind::Similar: {
+        // The photo's shortest unique hash prefix while it is in the library,
+        // else the full-frame literal (which keeps the term matching re-encodes
+        // but loses the crop and mirror windows). The default tier is omitted.
+        PhotoEntry photo;
+        QString ref;
+        if (!n.contentHash.isEmpty() && vocab.photoByHash(n.contentHash, photo))
+            ref = vocab.uniquePrefix(n.contentHash, syntax::kLikeFormatPrefix);
+        else
+            ref = QLatin1Char('#') + fingerprint::toHex(n.set.full());
+        QString text = syntax::kLikeKey + QLatin1Char(':') + ref;
+        if (n.tier != fingerprint::kDefaultTier)
+            text += QLatin1Char('@') + fingerprint::tierName(n.tier);
+        out.append({text, false});
+        break;
+    }
     case NodeKind::Missing:
         // The name is unknown to the vocabulary by definition, so it can only be
         // written as a literal; it reads back as an unknown-name error, which is
@@ -358,8 +463,9 @@ QString format(const Node &root, const Vocabulary &vocab)
 
 // --- Evaluation -----------------------------------------------------------------
 
-bool matches(const Node &n, const QSet<int> &photoTags, const EvalContext &ctx)
+bool matches(const Node &n, const PhotoFacts &photo, const EvalContext &ctx)
 {
+    const QSet<int> &photoTags = photo.tags;
     switch (n.kind) {
     case NodeKind::Tag:
     case NodeKind::Album:
@@ -379,19 +485,45 @@ bool matches(const Node &n, const QSet<int> &photoTags, const EvalContext &ctx)
             if (!ctx.albumTagIds.contains(t) && !ctx.autoTagIds.contains(t))
                 return false;
         return true;
+    case NodeKind::Similar:
+        return photo.fingerprints && !photo.fingerprints->isNull()
+            && fingerprint::matches(n.tier, n.set, *photo.fingerprints);
     case NodeKind::Not:
-        return !n.children.isEmpty() && !matches(n.children.first(), photoTags, ctx);
+        return !n.children.isEmpty() && !matches(n.children.first(), photo, ctx);
     case NodeKind::And:
         for (const Node &c : n.children)
-            if (!matches(c, photoTags, ctx))
+            if (!matches(c, photo, ctx))
                 return false;
         return !n.children.isEmpty();
     case NodeKind::Or:
         for (const Node &c : n.children)
-            if (matches(c, photoTags, ctx))
+            if (matches(c, photo, ctx))
                 return true;
         return false;
     }
+    return false;
+}
+
+bool matches(const Node &root, const QSet<int> &photoTags, const EvalContext &ctx)
+{
+    return matches(root, PhotoFacts{photoTags, nullptr}, ctx);
+}
+
+int similarNodeCount(const Node &root)
+{
+    int n = root.kind == NodeKind::Similar ? 1 : 0;
+    for (const Node &c : root.children)
+        n += similarNodeCount(c);
+    return n;
+}
+
+bool usesSimilarity(const Node &root)
+{
+    if (root.kind == NodeKind::Similar)
+        return true;
+    for (const Node &c : root.children)
+        if (usesSimilarity(c))
+            return true;
     return false;
 }
 
@@ -441,6 +573,7 @@ const char *kindKey(NodeKind k)
     case NodeKind::Favorite: return "fav";
     case NodeKind::Untagged: return "untagged";
     case NodeKind::Missing: return "missing";
+    case NodeKind::Similar: return "like";
     case NodeKind::Not: return "not";
     case NodeKind::And: return "and";
     case NodeKind::Or: return "or";
@@ -452,7 +585,8 @@ bool kindFromKey(const QString &key, NodeKind &out)
 {
     static const NodeKind all[] = {NodeKind::Tag, NodeKind::Album, NodeKind::SmartAlbum,
                                    NodeKind::Category, NodeKind::Favorite, NodeKind::Untagged,
-                                   NodeKind::Missing, NodeKind::Not, NodeKind::And, NodeKind::Or};
+                                   NodeKind::Missing, NodeKind::Similar, NodeKind::Not, NodeKind::And,
+                                   NodeKind::Or};
     for (NodeKind k : all) {
         if (key == QLatin1String(kindKey(k))) {
             out = k;
@@ -500,6 +634,20 @@ QJsonObject toJson(const Node &n)
         o.insert(QStringLiteral("n"), n.name);
         o.insert(QStringLiteral("was"), QLatin1String(nameKindKey(n.was)));
         break;
+    case NodeKind::Similar: {
+        // The fingerprints themselves, so the term survives the photo's removal;
+        // the content hash and name are hints, like the names on tag leaves.
+        QJsonArray ph;
+        for (int i = 0; i < n.set.count; ++i)
+            ph.append(fingerprint::toHex(n.set.h[i]));
+        o.insert(QStringLiteral("ph"), ph);
+        o.insert(QStringLiteral("t"), fingerprint::tierName(n.tier));
+        if (!n.contentHash.isEmpty())
+            o.insert(QStringLiteral("h"), n.contentHash);
+        if (!n.name.isEmpty())
+            o.insert(QStringLiteral("n"), n.name);
+        break;
+    }
     case NodeKind::Favorite:
     case NodeKind::Untagged:
         break;
@@ -537,6 +685,25 @@ bool fromJson(const QJsonObject &o, Node &out)
         n.name = o.value(QStringLiteral("n")).toString();
         n.was = nameKindFromKey(o.value(QStringLiteral("was")).toString());
         break;
+    case NodeKind::Similar: {
+        const QJsonValue ph = o.value(QStringLiteral("ph"));
+        if (!ph.isArray())
+            return false;
+        const QJsonArray arr = ph.toArray();
+        if (arr.size() != 0 && arr.size() != 1 && arr.size() != fingerprint::kSetSize)
+            return false;
+        for (int i = 0; i < arr.size(); ++i) {
+            if (!arr.at(i).isString() || !fingerprint::fromHex(arr.at(i).toString(), n.set.h[i]))
+                return false;
+        }
+        n.set.count = arr.size();
+        const QJsonValue t = o.value(QStringLiteral("t"));
+        if (t.isString() && !fingerprint::tierFromName(t.toString(), n.tier))
+            return false;
+        n.contentHash = o.value(QStringLiteral("h")).toString();
+        n.name = o.value(QStringLiteral("n")).toString();
+        break;
+    }
     case NodeKind::Favorite:
     case NodeKind::Untagged:
         break;
@@ -597,6 +764,8 @@ bool sameTerm(const Node &a, const Node &b)
     if (a.kind != b.kind || a.id != b.id || a.children.size() != b.children.size())
         return false;
     if (a.kind == NodeKind::Missing && (a.name != b.name || a.was != b.was))
+        return false;
+    if (a.kind == NodeKind::Similar && !(a == b))
         return false;
     for (int i = 0; i < a.children.size(); ++i)
         if (!sameTerm(a.children.at(i), b.children.at(i)))

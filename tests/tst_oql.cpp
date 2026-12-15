@@ -60,6 +60,22 @@ private slots:
     void referencedIdsAndRewrites();
     void expandReferencesAndCycles();
 
+    // like:<ref>[@tier]
+    void likeParsesPrefixAndTier();
+    void likeParsesLiteral();
+    void likeErrors();
+    void likeFormatRoundTrips();
+    void formatEmitsHexPartForSampledHash();
+    void likeJsonRoundTrips();
+    void likeEqualityIgnoresWindowsAndName();
+    void sameAndNearUseFullFrameOnly();
+    void pendingPhotoNeverMatches();
+    void pendingReferenceParsesAndMatchesNothing();
+    void likeComposes();
+    void likeTokenizes();
+    void usesSimilarityAndCount();
+    void tagNamedLikeColonIsQuoted();
+
 private:
     // The base vocabulary: tricky tag names, aliases, albums, categories.
     MapVocabulary m_vocab;
@@ -81,6 +97,30 @@ constexpr int kAlbumTrip = 100, kAlbumDark = 101, kFavorites = 102;
 constexpr int kSmartBest = 200, kSmartTrip = 201;
 constexpr int kCatPlace = 300, kCatMood = 301;
 constexpr int kAutoPhoto = 400, kAutoVideo = 401, kAutoPortrait = 402, kAutoLandscape = 403, kAutoSquare = 404;
+
+// Photos for like:. A and B share the first ten hex characters of their
+// content hashes; V is a large video with a sampled ("s1:") hash; P has no
+// fingerprints yet.
+const QString kHashA = QStringLiteral("3fa9c2d1e0aa") + QString(52, QLatin1Char('1'));
+const QString kHashB = QStringLiteral("3fa9c2d1e0bb") + QString(52, QLatin1Char('2'));
+const QString kHashV = QStringLiteral("s1:7b") + QString(59, QLatin1Char('c'));
+const QString kHashP = QString(64, QLatin1Char('9'));
+
+fingerprint::Set photoSet(quint64 full, quint64 square = 0)
+{
+    fingerprint::Set s;
+    s.count = 6;
+    s.h[0] = full;
+    s.h[1] = full ^ 0x00FF00FF00FF00FFULL; // mirror
+    s.h[2] = square ? square : full ^ 0x0F0F0F0F0F0F0F0FULL;
+    s.h[3] = full ^ 0x3333333333333333ULL;
+    s.h[4] = full ^ 0x5555555555555555ULL;
+    s.h[5] = full ^ 0x0000000000000003ULL; // inset: two bits off
+    return s;
+}
+const fingerprint::Set kSetA = photoSet(0xA000000000000001ULL, 0x00000000FFFF0000ULL);
+const fingerprint::Set kSetB = photoSet(0x5A5A5A5A5A5A5A5AULL);
+const fingerprint::Set kSetV = photoSet(0x3C3C3C3C3C3C3C3CULL);
 
 void TestOql::initTestCase()
 {
@@ -108,6 +148,12 @@ void TestOql::initTestCase()
         v->addAutoTag(kAutoPortrait, QStringLiteral("portrait"));
         v->addAutoTag(kAutoLandscape, QStringLiteral("landscape"));
         v->addAutoTag(kAutoSquare, QStringLiteral("square"));
+    }
+    for (MapVocabulary *v : {&m_vocab, &m_vocabDF}) {
+        v->addPhoto(kHashA, kSetA, QStringLiteral("IMG_A.jpg"));
+        v->addPhoto(kHashB, kSetB, QStringLiteral("IMG_B.jpg"));
+        v->addPhoto(kHashV, kSetV, QStringLiteral("clip.mp4"));
+        v->addPhoto(kHashP, fingerprint::Set(), QStringLiteral("pending.jpg"));
     }
     m_vocabDF.addTag(DarkForest, QStringLiteral("dark forest"));
     m_vocabDF.addTag(Portrait, QStringLiteral("portrait"));
@@ -583,7 +629,22 @@ Node TestOql::randomTree(QRandomGenerator &rng, int depth, const Vocabulary &v) 
                            TShirt, Beach, Sunset, Sunrise, StarWars, Cafe, Dinner, UntitledBare, X, Dark2, Portrait};
     const int roll = depth <= 0 ? 0 : int(rng.bounded(10));
     if (roll < 5) {
-        switch (rng.bounded(9)) {
+        switch (rng.bounded(10)) {
+        case 9: { // like: by prefix (A, B, V, or the pending P) or a # literal
+            const fingerprint::Tier tier = fingerprint::allTiers().at(int(rng.bounded(5)));
+            switch (rng.bounded(5)) {
+            case 0: return Node::similar(kSetA, tier, kHashA);
+            case 1: return Node::similar(kSetB, tier, kHashB);
+            case 2: return Node::similar(kSetV, tier, kHashV);
+            case 3: return Node::similar(fingerprint::Set(), tier, kHashP);
+            default: {
+                fingerprint::Set lit;
+                lit.count = 1;
+                lit.h[0] = rng.generate64();
+                return Node::similar(lit, tier);
+            }
+            }
+        }
         case 0: return Node::album(rng.bounded(2) ? kAlbumTrip : kAlbumDark);
         case 1: return Node::smartAlbum(kSmartBest);
         case 2: return Node::category(rng.bounded(2) ? kCatPlace : kCatMood);
@@ -887,6 +948,353 @@ void TestOql::expandReferencesAndCycles()
     QVERIFY(!wouldCycle(3, Node::smartAlbum(2), lookup));                       // 2 never reaches 3
     QVERIFY(!wouldCycle(7, Node::smartAlbum(4), lookup));                       // someone else's loop
     QVERIFY(!wouldCycle(1, Node::smartAlbum(99), lookup));                      // unknown target
+}
+
+// --- like: -----------------------------------------------------------------------
+
+void TestOql::likeParsesPrefixAndTier()
+{
+    ParseResult r = parse(QStringLiteral("like:3fa9c2d1e0a"), m_vocab);
+    QVERIFY2(r.ok(), qPrintable(r.error.message));
+    QCOMPARE(r.root.kind, NodeKind::Similar);
+    QCOMPARE(r.root.set.count, 6);
+    QVERIFY(r.root.set == kSetA);
+    QCOMPARE(r.root.tier, fingerprint::Tier::Near);
+    QCOMPARE(r.root.contentHash, kHashA);
+    QCOMPARE(r.root.name, QStringLiteral("IMG_A.jpg"));
+    QCOMPARE(r.root.span.start, 0);
+    QCOMPARE(r.root.span.length, 16);
+    QVERIFY(r.root.isLeaf());
+
+    r = parse(QStringLiteral("like:3fa9c2d1e0b@close"), m_vocab);
+    QVERIFY(r.ok());
+    QCOMPARE(r.root.tier, fingerprint::Tier::Close);
+    QCOMPARE(r.root.contentHash, kHashB);
+    QCOMPARE(r.root.span.length, 22);
+
+    r = parse(QStringLiteral("LIKE:3FA9C2D1E0A@LOOSE"), m_vocab); // key, hex and tier fold
+    QVERIFY(r.ok());
+    QCOMPARE(r.root.tier, fingerprint::Tier::Loose);
+    QCOMPARE(r.root.contentHash, kHashA);
+
+    r = parse(QStringLiteral("like:7bcccc@related"), m_vocab); // the s1: hash by its hex part
+    QVERIFY(r.ok());
+    QCOMPARE(r.root.contentHash, kHashV);
+    QCOMPARE(r.root.tier, fingerprint::Tier::Related);
+}
+
+void TestOql::likeParsesLiteral()
+{
+    const ParseResult r = parse(QStringLiteral("like:#a3f09c1e5b2d7f40@related"), m_vocab);
+    QVERIFY2(r.ok(), qPrintable(r.error.message));
+    QCOMPARE(r.root.kind, NodeKind::Similar);
+    QCOMPARE(r.root.set.count, 1);
+    QCOMPARE(r.root.set.h[0], 0xa3f09c1e5b2d7f40ULL);
+    QCOMPARE(r.root.tier, fingerprint::Tier::Related);
+    QVERIFY(r.root.contentHash.isEmpty());
+    QVERIFY(r.root.name.isEmpty());
+    QVERIFY(parse(QStringLiteral("like:#A3F09C1E5B2D7F40"), m_vocab).ok());
+}
+
+void TestOql::likeErrors()
+{
+    ParseResult r = parse(QStringLiteral("beach like:3fa9c2d1e0"), m_vocab);
+    QVERIFY(!r.ok());
+    QCOMPARE(r.error.message, QStringLiteral("Ambiguous photo \"3fa9c2d1e0\": matches 2 photos, use more characters"));
+    QCOMPARE(r.error.span.start, 6);
+    QCOMPARE(r.error.span.length, 15);
+    QCOMPARE(r.error.suggestions, (QStringList{QStringLiteral("like:3fa9c2d1e0a"), QStringLiteral("like:3fa9c2d1e0b")}));
+
+    r = parse(QStringLiteral("like:3fa9c2ff"), m_vocab);
+    QVERIFY(!r.ok());
+    QCOMPARE(r.error.message, QStringLiteral("Unknown photo \"3fa9c2ff\""));
+    QCOMPARE(r.error.suggestions, (QStringList{QStringLiteral("like:3fa9c2d1e0a"), QStringLiteral("like:3fa9c2d1e0b")}));
+
+    r = parse(QStringLiteral("like:7bcccc"), m_vocabDF);
+    QVERIFY(r.ok());
+    r = parse(QStringLiteral("like:3fa9c"), m_vocab);
+    QVERIFY(!r.ok());
+    QCOMPARE(r.error.message, QStringLiteral("Photo reference needs at least 6 characters"));
+
+    r = parse(QStringLiteral("like:3fa9c2d1e0a@sameish"), m_vocab);
+    QVERIFY(!r.ok());
+    QCOMPARE(r.error.message, QStringLiteral("Unknown tier \"sameish\": one of same, near, close, related or loose"));
+    QCOMPARE(r.error.suggestions.size(), 5);
+    QCOMPARE(r.error.suggestions.first(), QStringLiteral("like:3fa9c2d1e0a@same"));
+    QCOMPARE(r.error.span.length, 24);
+
+    r = parse(QStringLiteral("like:3fa9c2d1e0a@"), m_vocab);
+    QVERIFY(!r.ok());
+    QCOMPARE(r.error.message, QStringLiteral("Expected same, near, close, related or loose after \"@\""));
+
+    r = parse(QStringLiteral("like:#a3f09c1e5b2d7f4"), m_vocab);
+    QVERIFY(!r.ok());
+    QCOMPARE(r.error.message, QStringLiteral("Fingerprint literal needs 16 hex characters"));
+
+    r = parse(QStringLiteral("like:"), m_vocab);
+    QVERIFY(!r.ok());
+    QCOMPARE(r.error.message, QStringLiteral("Expected a photo after \"like:\""));
+    r = parse(QStringLiteral("like: beach"), m_vocab);
+    QVERIFY(!r.ok());
+    QCOMPARE(r.error.message, QStringLiteral("Expected a photo after \"like:\""));
+
+    r = parse(QStringLiteral("like:beach"), m_vocab);
+    QVERIFY(!r.ok());
+    QCOMPARE(r.error.message, QStringLiteral("Unknown photo \"beach\""));
+
+    r = parse(QStringLiteral("like:\"/no/such/file.jpg\""), m_vocab); // no path lookup here
+    QVERIFY(!r.ok());
+    QCOMPARE(r.error.message, QStringLiteral("Unknown photo \"/no/such/file.jpg\""));
+}
+
+void TestOql::likeFormatRoundTrips()
+{
+    // The shortest unique prefix of at least 8, @near omitted.
+    QCOMPARE(canon(QStringLiteral("like:7bcccc"), m_vocab), QStringLiteral("like:7bcccccc"));
+    QCOMPARE(canon(QStringLiteral("like:7bcccc@near"), m_vocab), QStringLiteral("like:7bcccccc"));
+    QCOMPARE(canon(QStringLiteral("like:7bcccc@SAME"), m_vocab), QStringLiteral("like:7bcccccc@same"));
+    // Lengthens past 8 when another photo shares the prefix.
+    QCOMPARE(canon(QStringLiteral("like:3fa9c2d1e0aa@close"), m_vocab), QStringLiteral("like:3fa9c2d1e0a@close"));
+    // A literal stays a literal; a photo that is gone falls back to one.
+    QCOMPARE(canon(QStringLiteral("like:#A3F09C1E5B2D7F40@loose"), m_vocab), QStringLiteral("like:#a3f09c1e5b2d7f40@loose"));
+    MapVocabulary without;
+    QCOMPARE(format(Node::similar(kSetA, fingerprint::Tier::Close, kHashA, QStringLiteral("IMG_A.jpg")), without),
+             QStringLiteral("like:#a000000000000001@close"));
+    // In composition.
+    QCOMPARE(canon(QStringLiteral("beach like:3fa9c2d1e0b@close -is:fav"), m_vocab),
+             QStringLiteral("beach like:3fa9c2d1e0b@close -is:fav"));
+    QCOMPARE(canon(QStringLiteral("-(like:7bcccc | like:3fa9c2d1e0a@related)"), m_vocab),
+             QStringLiteral("-(like:7bcccccc | like:3fa9c2d1e0a@related)"));
+    for (const QString &text : {QStringLiteral("like:7bcccccc"), QStringLiteral("like:3fa9c2d1e0a@close"),
+                                QStringLiteral("like:#a3f09c1e5b2d7f40@loose")}) {
+        const ParseResult r = parse(text, m_vocab);
+        QVERIFY(r.ok());
+        const ParseResult again = parse(format(r.root, m_vocab), m_vocab);
+        QVERIFY(again.ok());
+        QCOMPARE(again.root, r.root);
+    }
+}
+
+void TestOql::formatEmitsHexPartForSampledHash()
+{
+    const Node n = Node::similar(kSetV, fingerprint::Tier::Near, kHashV, QStringLiteral("clip.mp4"));
+    QCOMPARE(format(n, m_vocab), QStringLiteral("like:7bcccccc"));
+    QVERIFY(!format(n, m_vocab).contains(QStringLiteral("s1:")));
+    QCOMPARE(parsed(QStringLiteral("like:7bcccccc"), m_vocab).contentHash, kHashV);
+}
+
+void TestOql::likeJsonRoundTrips()
+{
+    const Node six = Node::similar(kSetA, fingerprint::Tier::Close, kHashA, QStringLiteral("IMG_A.jpg"));
+    Node back;
+    QVERIFY(fromJsonText(toJsonText(six), back));
+    QCOMPARE(back, six);
+    QVERIFY(back.set == kSetA); // every slot, not just what equality compares
+    QCOMPARE(back.contentHash, kHashA);
+    QCOMPARE(back.name, QStringLiteral("IMG_A.jpg"));
+    QCOMPARE(back.tier, fingerprint::Tier::Close);
+
+    fingerprint::Set lit;
+    lit.count = 1;
+    lit.h[0] = 0xa3f09c1e5b2d7f40ULL;
+    const Node one = Node::similar(lit, fingerprint::Tier::Loose);
+    QVERIFY(fromJsonText(toJsonText(one), back));
+    QCOMPARE(back, one);
+    QCOMPARE(back.set.count, 1);
+    QCOMPARE(toJsonText(one), QByteArray("{\"k\":\"like\",\"ph\":[\"a3f09c1e5b2d7f40\"],\"t\":\"loose\"}"));
+
+    // A tree with one inside survives; "t" missing means near; bad shapes are refused.
+    const Node tree = Node::andOf({Node::tag(Beach, QStringLiteral("beach")), Node::notOf(six)});
+    QVERIFY(fromJsonText(toJsonText(tree), back));
+    QCOMPARE(back, tree);
+    QVERIFY(fromJsonText("{\"k\":\"like\",\"ph\":[\"a3f09c1e5b2d7f40\"]}", back));
+    QCOMPARE(back.tier, fingerprint::Tier::Near);
+    QVERIFY(fromJsonText("{\"k\":\"like\",\"ph\":[],\"h\":\"abc\"}", back)); // a pending reference
+    QVERIFY(back.set.isNull());
+    Node untouched = Node::tag(1);
+    QVERIFY(!fromJsonText("{\"k\":\"like\"}", untouched));
+    QVERIFY(!fromJsonText("{\"k\":\"like\",\"ph\":[\"a3f0\"]}", untouched));
+    QVERIFY(!fromJsonText("{\"k\":\"like\",\"ph\":[\"a3f09c1e5b2d7f40\",\"a3f09c1e5b2d7f40\"]}", untouched));
+    QVERIFY(!fromJsonText("{\"k\":\"like\",\"ph\":[\"a3f09c1e5b2d7f40\"],\"t\":\"nearish\"}", untouched));
+    QCOMPARE(untouched, Node::tag(1));
+}
+
+void TestOql::likeEqualityIgnoresWindowsAndName()
+{
+    const Node a = Node::similar(kSetA, fingerprint::Tier::Close, kHashA, QStringLiteral("IMG_A.jpg"));
+    fingerprint::Set other = kSetA;
+    for (int i = 1; i < 6; ++i)
+        other.h[i] = ~kSetA.h[i];
+    QCOMPARE(a, Node::similar(other, fingerprint::Tier::Close, QStringLiteral("elsewhere"), QStringLiteral("x.jpg")));
+    fingerprint::Set lit;
+    lit.count = 1;
+    lit.h[0] = kSetA.h[0];
+    QCOMPARE(a, Node::similar(lit, fingerprint::Tier::Close)); // a literal of the same frame
+    QVERIFY(a != Node::similar(kSetA, fingerprint::Tier::Near, kHashA));
+    QVERIFY(a != Node::similar(kSetB, fingerprint::Tier::Close, kHashA));
+    QVERIFY(a != Node::similar(fingerprint::Set(), fingerprint::Tier::Close, kHashA)); // pending is not the frame 0
+    QVERIFY(a != Node::tag(Beach));
+}
+
+void TestOql::sameAndNearUseFullFrameOnly()
+{
+    EvalContext ctx;
+    const QSet<int> tags;
+    // A photo whose full frame equals the reference's square window: a crop.
+    fingerprint::Set crop = photoSet(kSetA.h[2]);
+    const PhotoFacts facts{tags, &crop};
+    QVERIFY(!matches(Node::similar(kSetA, fingerprint::Tier::Same, kHashA), facts, ctx));
+    QVERIFY(!matches(Node::similar(kSetA, fingerprint::Tier::Near, kHashA), facts, ctx));
+    QVERIFY(matches(Node::similar(kSetA, fingerprint::Tier::Close, kHashA), facts, ctx));
+    QVERIFY(matches(Node::similar(kSetA, fingerprint::Tier::Loose, kHashA), facts, ctx));
+    // The reverse: the crop as the reference, the original as the photo.
+    const PhotoFacts orig{tags, &kSetA};
+    QVERIFY(matches(Node::similar(crop, fingerprint::Tier::Close), orig, ctx));
+    QVERIFY(!matches(Node::similar(crop, fingerprint::Tier::Near), orig, ctx));
+    // The photo itself, and two bits off (the inset slot), at same.
+    QVERIFY(matches(Node::similar(kSetA, fingerprint::Tier::Same, kHashA), orig, ctx));
+    fingerprint::Set twoOff = photoSet(kSetA.h[5]);
+    const PhotoFacts near{tags, &twoOff};
+    QVERIFY(matches(Node::similar(kSetA, fingerprint::Tier::Same, kHashA), near, ctx));
+    // A literal carries only the full frame: it finds the crop through the
+    // photo's windows, but has no windows of its own.
+    fingerprint::Set lit;
+    lit.count = 1;
+    lit.h[0] = kSetA.h[0];
+    QVERIFY(matches(Node::similar(lit, fingerprint::Tier::Close), facts, ctx) == false);
+    fingerprint::Set photoWithWindow = photoSet(0x1111111111111111ULL, kSetA.h[0]);
+    const PhotoFacts windowed{tags, &photoWithWindow};
+    QVERIFY(matches(Node::similar(lit, fingerprint::Tier::Close), windowed, ctx));
+}
+
+void TestOql::pendingPhotoNeverMatches()
+{
+    EvalContext ctx;
+    const QSet<int> tags{Beach};
+    const Node like = Node::similar(kSetA, fingerprint::Tier::Loose, kHashA);
+    fingerprint::Set none;
+    QVERIFY(!matches(like, PhotoFacts{tags, &none}, ctx));
+    QVERIFY(!matches(like, PhotoFacts{tags, nullptr}, ctx));
+    QVERIFY(matches(Node::notOf(like), PhotoFacts{tags, &none}, ctx));
+    QVERIFY(matches(Node::notOf(like), PhotoFacts{tags, nullptr}, ctx));
+    // The tag-set overload behaves as a photo with no fingerprints.
+    QVERIFY(!matches(like, tags, ctx));
+    QVERIFY(matches(Node::notOf(like), tags, ctx));
+    QVERIFY(matches(Node::andOf({Node::tag(Beach), Node::notOf(like)}), tags, ctx));
+}
+
+void TestOql::pendingReferenceParsesAndMatchesNothing()
+{
+    const ParseResult r = parse(QStringLiteral("like:999999@loose"), m_vocab);
+    QVERIFY2(r.ok(), qPrintable(r.error.message));
+    QVERIFY(r.root.set.isNull());
+    QCOMPARE(r.root.contentHash, kHashP);
+    EvalContext ctx;
+    const QSet<int> tags;
+    fingerprint::Set zero = photoSet(0); // even a photo whose frame is the empty set's 0
+    QVERIFY(!matches(r.root, PhotoFacts{tags, &zero}, ctx));
+    QVERIFY(!matches(r.root, PhotoFacts{tags, &kSetA}, ctx));
+    QVERIFY(matches(Node::notOf(r.root), PhotoFacts{tags, &kSetA}, ctx));
+    // It still formats by prefix and round-trips.
+    QCOMPARE(format(r.root, m_vocab), QStringLiteral("like:99999999@loose"));
+    QCOMPARE(parsed(format(r.root, m_vocab), m_vocab), r.root);
+    QVERIFY(usesSimilarity(r.root));
+}
+
+void TestOql::likeComposes()
+{
+    EvalContext ctx;
+    ctx.favoritesTagId = kFavorites;
+    const Node q = parsed(QStringLiteral("beach like:3fa9c2d1e0a@close -is:fav"), m_vocab);
+    const QSet<int> beach{Beach};
+    const QSet<int> beachFav{Beach, kFavorites};
+    const QSet<int> sunset{Sunset};
+    fingerprint::Set crop = photoSet(kSetA.h[2]);
+    QVERIFY(matches(q, PhotoFacts{beach, &kSetA}, ctx));
+    QVERIFY(matches(q, PhotoFacts{beach, &crop}, ctx));
+    QVERIFY(!matches(q, PhotoFacts{beachFav, &kSetA}, ctx));
+    QVERIFY(!matches(q, PhotoFacts{sunset, &kSetA}, ctx));
+    QVERIFY(!matches(q, PhotoFacts{beach, &kSetB}, ctx));
+    QVERIFY(!matches(q, PhotoFacts{beach, nullptr}, ctx));
+    const Node either = parsed(QStringLiteral("like:3fa9c2d1e0a | like:3fa9c2d1e0b"), m_vocab);
+    QVERIFY(matches(either, PhotoFacts{sunset, &kSetB}, ctx));
+    QVERIFY(!matches(either, PhotoFacts{sunset, &kSetV}, ctx));
+    const Node album = parsed(QStringLiteral("album:Trip -like:7bcccc"), m_vocab);
+    const QSet<int> trip{kAlbumTrip};
+    QVERIFY(matches(album, PhotoFacts{trip, &kSetA}, ctx));
+    QVERIFY(!matches(album, PhotoFacts{trip, &kSetV}, ctx));
+    QVERIFY(matches(album, PhotoFacts{trip, nullptr}, ctx));
+}
+
+void TestOql::likeTokenizes()
+{
+    QVector<Token> ts = tokenize(QStringLiteral("beach -like:3FA9C2D1E0A@Close like:#A3F09C1E5B2D7F40 like:7bcccc"), m_vocab);
+    QCOMPARE(ts.size(), 4);
+    QCOMPARE(ts.at(1).kind, Token::Predicate);
+    QCOMPARE(ts.at(1).name, QStringLiteral("like"));
+    QCOMPARE(ts.at(1).value, QStringLiteral("3fa9c2d1e0a"));
+    QCOMPARE(ts.at(1).tier, fingerprint::Tier::Close);
+    QCOMPARE(ts.at(1).contentHash, kHashA);
+    QVERIFY(ts.at(1).negated);
+    QVERIFY(!ts.at(1).pending);
+    QCOMPARE(ts.at(1).span.start, 6);
+    QCOMPARE(ts.at(1).span.length, 23);
+    QCOMPARE(ts.at(2).kind, Token::Predicate);
+    QCOMPARE(ts.at(2).value, QStringLiteral("#a3f09c1e5b2d7f40"));
+    QCOMPARE(ts.at(2).tier, fingerprint::Tier::Near);
+    QVERIFY(ts.at(2).contentHash.isEmpty());
+    QCOMPARE(ts.at(3).value, QStringLiteral("7bcccc"));
+    QCOMPARE(ts.at(3).contentHash, kHashV);
+
+    ts = tokenize(QStringLiteral("like:999999 like:3fa9c2d1e0 like:zzzzzz like:3fa9c2d1e0a@far like:3fa9 x"), m_vocab);
+    QCOMPARE(ts.size(), 6);
+    QCOMPARE(ts.at(0).kind, Token::Predicate);
+    QVERIFY(ts.at(0).pending);
+    QCOMPARE(ts.at(0).contentHash, kHashP);
+    QCOMPARE(ts.at(1).kind, Token::Unknown); // ambiguous
+    QCOMPARE(ts.at(1).name, QStringLiteral("like:3fa9c2d1e0"));
+    QCOMPARE(ts.at(1).span.length, 15);
+    QCOMPARE(ts.at(2).kind, Token::Unknown); // not hex / unknown
+    QCOMPARE(ts.at(3).kind, Token::Unknown); // bad tier
+    QCOMPARE(ts.at(3).name, QStringLiteral("like:3fa9c2d1e0a@far"));
+    QCOMPARE(ts.at(4).kind, Token::Unknown); // too short
+    QCOMPARE(ts.at(5).kind, Token::Tag);
+}
+
+void TestOql::usesSimilarityAndCount()
+{
+    QVERIFY(!usesSimilarity(parsed(QStringLiteral("beach -is:fav"), m_vocab)));
+    QCOMPARE(similarNodeCount(parsed(QStringLiteral("beach -is:fav"), m_vocab)), 0);
+    const Node one = parsed(QStringLiteral("beach -(sunset | like:7bcccc)"), m_vocab);
+    QVERIFY(usesSimilarity(one));
+    QCOMPARE(similarNodeCount(one), 1);
+    const Node two = parsed(QStringLiteral("like:7bcccc | like:#a3f09c1e5b2d7f40"), m_vocab);
+    QCOMPARE(similarNodeCount(two), 2);
+    // Expansion carries the node through a smart-album reference.
+    const Node ref = Node::andOf({Node::tag(Beach), Node::smartAlbum(kSmartBest)});
+    const Node expanded = expand(ref, [&](int id) { return id == kSmartBest ? &one : nullptr; });
+    QVERIFY(usesSimilarity(expanded));
+    QCOMPARE(similarNodeCount(expanded), 1);
+    // Maintenance leaves it alone.
+    Node t = one;
+    QVERIFY(!markMissing(t, NodeKind::Tag, 999, QStringLiteral("x")));
+    QVERIFY(!replaceTagId(t, 999, 998));
+    QVERIFY(!referencedIds(t, {NodeKind::Tag, NodeKind::Album}).contains(-1));
+    QList<int> ids;
+    bool all = false;
+    QVERIFY(!asTagSet(one, ids, all));
+}
+
+void TestOql::tagNamedLikeColonIsQuoted()
+{
+    MapVocabulary v;
+    v.addTag(1, QStringLiteral("like:this"));
+    v.addTag(2, QStringLiteral("likely"));
+    QCOMPARE(format(Node::tag(1), v), QStringLiteral("\"like:this\""));
+    QCOMPARE(parsed(QStringLiteral("\"like:this\""), v), Node::tag(1, QStringLiteral("like:this")));
+    QCOMPARE(format(Node::tag(2), v), QStringLiteral("likely")); // no colon: a plain tag
+    QCOMPARE(parsed(QStringLiteral("likely"), v).id, 2);
+    QVERIFY(!parse(QStringLiteral("like:this"), v).ok()); // read as the predicate
 }
 
 QTEST_GUILESS_MAIN(TestOql)
