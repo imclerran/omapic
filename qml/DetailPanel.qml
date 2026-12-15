@@ -322,7 +322,7 @@ Rectangle {
                 delegate: Rectangle {
                     id: chip
                     required property var modelData
-                    // Automatic tags are read-only: neutral grey, an icon, no ✕,
+                    // Automatic tags are read-only: neutral gray, an icon, no ✕,
                     // no click action and no tooltip.
                     readonly property bool automatic: modelData.automatic === true
                     readonly property bool categorized: !chip.automatic && modelData.colorSlot >= 0
@@ -333,7 +333,7 @@ Rectangle {
                     // Partial tags (on only some of the selection) read as
                     // "unfilled" to hint they can be completed with a click.
                     // Categorized tags carry their category's color on the border
-                    // and as a light tint; uncategorized ones keep a neutral grey
+                    // and as a light tint; uncategorized ones keep a neutral gray
                     // border, matching the filter sidebar and the tag-info popover.
                     color: chip.automatic ? sys.alternateBase
                          : modelData.partial ? "transparent"

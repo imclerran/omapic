@@ -811,7 +811,7 @@ Options parse(const QStringList &args)
     if (o.command == Command::None)
         return o;
 
-    // Long options are recognised anywhere before `--`, even after the query
+    // Long options are recognized anywhere before `--`, even after the query
     // has started, so `query beach --count` works; an unknown `--long` argument
     // is a usage error rather than silently part of the query. Short options
     // (-0, -h) count only before the query, because `-0` is valid OQL (NOT the

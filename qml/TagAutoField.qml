@@ -17,7 +17,7 @@ import Omapic // TextMatch singleton (accent-/case-insensitive folding)
 // Hosts with more to offer than tags (the query builder) can narrow what part
 // of the text is matched (filterFn), add rows of their own (extraRowsFn),
 // switch tag rows off (suggestTags), relax the validator, and hear about every
-// picked row (rowPicked). The defaults keep the plain tag-entry behaviour.
+// picked row (rowPicked). The defaults keep the plain tag-entry behavior.
 Item {
     id: root
 

@@ -42,7 +42,7 @@ int main(int argc, char *argv[])
     // Dispatch on a subcommand before creating any application object: the
     // read-only commands (query, tags, albums, categories) run on a
     // QCoreApplication so they work without a display; view and slideshow fall
-    // through to the GUI below with their query already recognised. Subcommands
+    // through to the GUI below with their query already recognized. Subcommands
     // win over file arguments — a file named "query" is opened with
     // `omapic ./query` or `omapic -- query`.
     QStringList rawArgs;

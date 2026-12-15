@@ -103,8 +103,8 @@ ColumnLayout {
         visible: chip.automatic === chip.showAutomatic
                  && root.nameMatches(chip.name, TextMatch.fold(searchField.text.trim()))
 
-        // Automatic tags are uncategorized, so they get the neutral grey
-        // treatment (and a grey fill when chosen) plus a leading icon.
+        // Automatic tags are uncategorized, so they get the neutral gray
+        // treatment (and a gray fill when chosen) plus a leading icon.
         readonly property bool categorized: !chip.automatic && chip.colorSlot >= 0
         readonly property color tint: root.categoryColor(chip.colorSlot)
         readonly property color selFill: chip.categorized ? chip.tint : sys.mid

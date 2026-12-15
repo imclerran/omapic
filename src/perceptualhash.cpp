@@ -36,8 +36,8 @@ const std::array<float, kDctSize * kDctSize> &cosineTable()
     return table;
 }
 
-// Centre window of `aspect` (width / height) at most the image's size.
-QImage centreWindow(const QImage &img, double aspect)
+// Center window of `aspect` (width / height) at most the image's size.
+QImage centerWindow(const QImage &img, double aspect)
 {
     const int w = img.width();
     const int h = img.height();
@@ -85,9 +85,9 @@ quint64 hash(const QImage &oriented)
 {
     if (oriented.isNull())
         return 0;
-    const QImage grey = oriented.convertToFormat(QImage::Format_Grayscale8)
+    const QImage gray = oriented.convertToFormat(QImage::Format_Grayscale8)
                             .scaled(kDctSize, kDctSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-    if (grey.isNull())
+    if (gray.isNull())
         return 0;
 
     const auto &cosv = cosineTable();
@@ -96,7 +96,7 @@ quint64 hash(const QImage &oriented)
     // and the column pass keeps kBlock.
     float rows[kDctSize][kBlock];
     for (int y = 0; y < kDctSize; ++y) {
-        const uchar *line = grey.constScanLine(y);
+        const uchar *line = gray.constScanLine(y);
         for (int u = 0; u < kBlock; ++u) {
             float acc = 0.0f;
             const float *c = &cosv[u * kDctSize];
@@ -144,8 +144,8 @@ fingerprint::Set hashSet(const QImage &oriented)
     set.h[0] = hash(oriented);
     set.h[1] = hash(mirrored(oriented));
     set.h[2] = hash(oriented.copy((w - side) / 2, (h - side) / 2, side, side));
-    set.h[3] = hash(centreWindow(oriented, landscape ? 5.0 / 4.0 : 4.0 / 5.0));
-    set.h[4] = hash(centreWindow(oriented, landscape ? 16.0 / 9.0 : 9.0 / 16.0));
+    set.h[3] = hash(centerWindow(oriented, landscape ? 5.0 / 4.0 : 4.0 / 5.0));
+    set.h[4] = hash(centerWindow(oriented, landscape ? 16.0 / 9.0 : 9.0 / 16.0));
     const int iw = qMax(1, int(std::lround(w * 0.85)));
     const int ih = qMax(1, int(std::lround(h * 0.85)));
     set.h[5] = hash(oriented.copy((w - iw) / 2, (h - ih) / 2, iw, ih));

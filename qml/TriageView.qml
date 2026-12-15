@@ -77,7 +77,7 @@ Rectangle {
             anchors.fill: parent
             source: root.isVideo ? "" : root.source
             fillMode: Image.PreserveAspectFit
-            autoTransform: true // honour EXIF orientation, like the thumbnails
+            autoTransform: true // honor EXIF orientation, like the thumbnails
             asynchronous: true
             cache: true
             smooth: true

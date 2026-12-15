@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Schema version bumps from 18 to **19**; the migration is additive (no backup gate): `photos.phash INTEGER`, `photos.phash_set BLOB`.
-- The fingerprint set is six `quint64` in this fixed order: full frame, horizontal mirror, centre square, centre 4:5, centre 16:9, 85 % centred inset. `phash` holds index 0; `phash_set` holds indices 1–5 as 40 bytes big-endian. `NULL` = pending; `phash = 0` with `phash_set` NULL = unreadable.
+- The fingerprint set is six `quint64` in this fixed order: full frame, horizontal mirror, center square, center 4:5, center 16:9, 85 % centered inset. `phash` holds index 0; `phash_set` holds indices 1–5 as 40 bytes big-endian. `NULL` = pending; `phash = 0` with `phash_set` NULL = unreadable.
 - Tiers and maximum Hamming distances, constants in `src/fingerprint.h`: `same` 2, `near` 5, `close` 9, `related` 13, `loose` 18. Default tier `near`. The words are the contract; the numbers may be retuned.
 - Tier distance: `same`/`near` compare reference full frame vs photo full frame only. `close` and outward take the minimum of reference[0..5] vs photo[0] and reference[0] vs photo[1..5].
 - Reference text forms: hex prefix of the content hash (≥ 6 hex chars, unique; matched against the hex part so `s1:`-prefixed hashes are found too), `#` + exactly 16 hex (full-frame literal), or a quoted path (CLI vocabulary only). The formatter emits the shortest unique prefix of ≥ 8 chars, omits `@near`, and falls back to the `#` literal when the photo is gone.
@@ -29,7 +29,7 @@
 ## Review Focus
 
 1. A library with a large video whose hash is stored as `s1:<hex>`: `like:<first 8 hex>` must resolve to it, and `format()` must emit the hex part only. (Task 2 test `prefixLookupCoversSampledHashes`, Task 4 test `formatEmitsHexPartForSampledHash`.)
-2. A centred square crop of a photo must match its original at `close` in **both** directions and must **not** match at `same` or `near`. (Task 1 test `cropMatchesThroughWindowsOnly`, Task 4 test `sameAndNearUseFullFrameOnly`.)
+2. A centered square crop of a photo must match its original at `close` in **both** directions and must **not** match at `same` or `near`. (Task 1 test `cropMatchesThroughWindowsOnly`, Task 4 test `sameAndNearUseFullFrameOnly`.)
 3. A photo whose fingerprints are still NULL never matches `like:` and always matches `-like:`; `--strict` fails while any are pending. (Task 4 test `pendingPhotoNeverMatches`, Task 6 test `strictFailsWhilePending`.)
 4. Every one of the thirteen production evaluation sites must pass `PhotoFacts`; a site left on the tag-set overload silently evaluates `like:` as false. (Task 5 checklist and test `likeTermReachesEverySurface`.)
 5. Import of a folder must not decode images: the rows land with NULL fingerprints and the pass that follows fills them. (Task 3 test `importLeavesFingerprintsToThePass`.)
@@ -79,7 +79,7 @@
   ```cpp
   namespace perceptualhash {
   constexpr int kMinSourcePx = 128;                      // short side the input must have
-  quint64 hash(const QImage &oriented);                  // pHash: grey, 32x32, DCT, 8x8 - DC, median
+  quint64 hash(const QImage &oriented);                  // pHash: gray, 32x32, DCT, 8x8 - DC, median
   fingerprint::Set hashSet(const QImage &oriented);      // the six windows, in order
   // Decode a library file for fingerprinting: the cached thumbnail when one is
   // >= kMinSourcePx on the short side, else a scaled decode (images) or an
@@ -127,22 +127,22 @@ void packAndHex()
     QVERIFY(!fromHex(u"a3f0", v)); QVERIFY(!fromHex(u"a3f09c1e5b2d7f4g", v));
 }
 ```
-`tests/tst_perceptualhash.cpp` (class `TestPerceptualHash`, `QTEST_GUILESS_MAIN`; synthesise images with `QPainter`: a diagonal gradient with a few filled ellipses and rectangles at fixed positions, 1200×800, so crops and mirrors differ):
+`tests/tst_perceptualhash.cpp` (class `TestPerceptualHash`, `QTEST_GUILESS_MAIN`; synthesize images with `QPainter`: a diagonal gradient with a few filled ellipses and rectangles at fixed positions, 1200×800, so crops and mirrors differ):
 
 ```cpp
 void reencodeAndResizeAreSame()     // JPEG q50 round trip and a 50% scale land within 3 bits of the original's full frame
 void mirrorIsZeroAgainstMirrorWindow() // distance(hash(mirrored), hashSet(orig).h[1]) <= 1, and >= 15 against h[0]
-void cropMatchesThroughWindowsOnly() // centred square crop: distance to h[0] >= 10; to h[2] <= 3; matches(Close, setOf(crop), setOf(orig)) and the reverse; !matches(Near, …) both ways
+void cropMatchesThroughWindowsOnly() // centered square crop: distance to h[0] >= 10; to h[2] <= 3; matches(Close, setOf(crop), setOf(orig)) and the reverse; !matches(Near, …) both ways
 void borderCropMatchesThroughInset()  // keep the central 80 % (a 10 % border off each side): distance to h[5] <= 7; matches(Close, …) in both directions; !matches(Near, …) both ways
 void distanceIsSymmetric()           // distance(hash(a), hash(b)) == distance(hash(b), hash(a)) over the synthetic pairs
 void differentImagesAreFar()         // two different synthetic images: distance >= 20
-void setOrderIsFixed()               // hashSet(img).h[1] == hash(img.mirrored(true,false)); h[2] == hash(centre square copy)
+void setOrderIsFixed()               // hashSet(img).h[1] == hash(img.mirrored(true,false)); h[2] == hash(center square copy)
 void decodeUsesThumbnailWhenLargeEnough() // write a 1200x800 PNG to a temp dir, pre-seed thumbCacheDir with a 384-box JPEG under the right key: decodeForFingerprint returns an image of that size; with an empty cache it returns a scaled decode of ~320 box; a 4:1 panorama's 384-box thumbnail (short side 96) is skipped in favour of a decode, while a 2:1 one (short side 192) is used
 ```
 
 - [ ] **Step 2: Run** `cmake --build build 2>&1 | tail -5` — Expected: FAIL to compile (headers missing). Add the CMake lines first so the failure is a compile error.
 
-- [ ] **Step 3: Implement.** `fingerprint.cpp`: `tierDistance` for `Same`/`Near` returns `distance(reference.h[0], photo.h[0])`; otherwise the minimum over `distance(reference.h[i], photo.h[0])` for `i < reference.count` and `distance(reference.h[0], photo.h[j])` for `1 <= j < photo.count`. `perceptualhash.cpp`: `hash()` converts to `Format_Grayscale8`, `scaled(32, 32, IgnoreAspectRatio, SmoothTransformation)`, separable float DCT with a precomputed 32×32 cosine table, keeps the 8×8 low block, median of the 63 AC terms via `std::nth_element`, bit i set when term i > median. `hashSet()` builds the five derived images with `QImage::mirrored`, `copy()` of the centred windows (square, 4:5, 16:9 by comparing the image's aspect to the window's) and the 85 % inset, then hashes each. `decodeForFingerprint()` tries `thumbcache::path(cacheDir, path, mtime, box)` for the ladder boxes, loads the first that exists and has `min(w,h) >= kMinSourcePx`; else images: `QImageReader` with `setAutoTransform(true)` and `setScaledSize(size.scaled(320, 320, KeepAspectRatio))`; videos: run `ffmpegthumbnailer -i path -o <cache path for box 384> -s 384` and load it (this seeds the grid's cache as a side effect). Create `src/thumbcache.h/.cpp` and make `thumbnailprovider.cpp` call it for its key and cache dir.
+- [ ] **Step 3: Implement.** `fingerprint.cpp`: `tierDistance` for `Same`/`Near` returns `distance(reference.h[0], photo.h[0])`; otherwise the minimum over `distance(reference.h[i], photo.h[0])` for `i < reference.count` and `distance(reference.h[0], photo.h[j])` for `1 <= j < photo.count`. `perceptualhash.cpp`: `hash()` converts to `Format_Grayscale8`, `scaled(32, 32, IgnoreAspectRatio, SmoothTransformation)`, separable float DCT with a precomputed 32×32 cosine table, keeps the 8×8 low block, median of the 63 AC terms via `std::nth_element`, bit i set when term i > median. `hashSet()` builds the five derived images with `QImage::mirrored`, `copy()` of the centered windows (square, 4:5, 16:9 by comparing the image's aspect to the window's) and the 85 % inset, then hashes each. `decodeForFingerprint()` tries `thumbcache::path(cacheDir, path, mtime, box)` for the ladder boxes, loads the first that exists and has `min(w,h) >= kMinSourcePx`; else images: `QImageReader` with `setAutoTransform(true)` and `setScaledSize(size.scaled(320, 320, KeepAspectRatio))`; videos: run `ffmpegthumbnailer -i path -o <cache path for box 384> -s 384` and load it (this seeds the grid's cache as a side effect). Create `src/thumbcache.h/.cpp` and make `thumbnailprovider.cpp` call it for its key and cache dir.
 
 - [ ] **Step 4: Run** `cmake --build build && ctest --test-dir build -R 'tst_fingerprint|tst_perceptualhash' --output-on-failure` — Expected: PASS. Also run `tst_viewermedia` and launch the app once to confirm thumbnails still appear after the cache-key extraction.
 
@@ -232,7 +232,7 @@ git commit -m "Store a six-way perceptual fingerprint set per photo"
 ```cpp
 void importLeavesFingerprintsToThePass()
 {
-    writePng(pics() + "/a.png", 300, 200);           // helper: a QPainter image, as Task 1 synthesises
+    writePng(pics() + "/a.png", 300, 200);           // helper: a QPainter image, as Task 1 synthesizes
     m_worker->importDirectory(pics());
     QCOMPARE(db().missingFingerprintCount(), 1);     // import did not fingerprint
     m_worker->fingerprintPass();
@@ -436,13 +436,13 @@ git commit -m "Teach the command line the like: predicate, phash and completion"
 - Modify: `src/library.h`, `src/library.cpp` (`Q_INVOKABLE QVariantList similarityTiers()`; `tokenizeQuery` done in Task 5)
 - Test: `tests/tst_querybuilder.cpp` (`MockLibrary` gains photos in its vocabulary and passes `tier`/`contentHash`/`thumbPath` through `tokenizeQuery`; a `findSimilar` stub records the text it applied)
 
-**Behaviour to build:**
+**Behavior to build:**
 - `photoMenu`: `MenuItem { text: qsTr("Find similar…"); onTriggered: { const err = library.findSimilar(win.menuPhotoId); if (err) win.toast(err); else win.scrollGalleryToTop() } }` placed after "View photo". No dialog; the existing strip shows the query.
 - Chip for `tok.type === "pred" && tok.name === "like"`: `chipLabel` returns `"like:" + tok.value + "@" + tok.tier` (tier always shown on the chip); `serializeToken` emits the same text (the parser accepts an explicit `@near`; `parsed.canonical` is what gets saved, so the stored form still omits it). Layout: label at 7 px left padding, then 4 px, then a 16×16 `Image` (`source: tok.thumbPath ? "image://thumbs/64/" + encodeURIComponent(tok.thumbPath) : ""`, `fillMode: PreserveAspectCrop`, 2 px radius via `layer`/`OpacityMask` or a clipped `Rectangle`; a generic picture glyph when empty), inset 6 px from the right. Chip width = label + 33 px. Hover: `ToolTip` with the file name and a 128 px preview. The thumbnail is inside the chip's `MouseArea`.
 - Popover: a `Popup` anchored under the chip listing the five tiers (`tierName` + `tierDetail` from a new `Library`/`MockLibrary` invokable `similarityTiers()` returning `[{name, detail}]`), the current one checked, and a live count line computed by `queryMatchCount` on the serialized query with that chip's tier swapped; when the token's set is empty (`tokenizeQuery` exposes `pending: true`), the count line reads "reference has no fingerprint yet" instead. Opens on a click on an already-selected single like: chip, or on the `@` key when the selection is a single like: chip. Choosing a row rewrites `tokens[i].tier`, calls `revalidate()`, closes. Esc closes. Enter is untouched.
 - Suggestions: add `{ kind: "predicate", name: "like:", detail: qsTr("looks like a photo…") }` to `predicateRows`; extend `predicatePrefix`'s regex to `(album|cat|like)`. After `like:` with no text: if the host provides `similarCandidates` (a property `[{prefix, name, thumbPath}]` bound by Main.qml from the current gallery selection, up to 5), one row per candidate committing `like:<prefix>`; else a single non-committing hint row "Right-click a photo and choose Find similar…". Typing `like:3fa9` with ≥ 6 hex chars resolves through `tokenizeQuery` on Tab/Enter as any token. After a like: chip, typing `@` as the first character of the input offers the five tier rows; choosing one sets that chip's tier.
 
-- [ ] **Step 1: Write the failing tests** in `tests/tst_querybuilder.cpp`: `likeChipShowsPrefixTierAndThumbnail` (set text `like:3fa9c2d1@close`, assert one chip, its label text, and that the thumbnail `Image` exists with the mock's `thumbPath`), `firstClickSelectsSecondOpensPopover`, `atKeyOpensPopoverAndChangesTier` (serialized text becomes `…@related`, `parsed.canonical` matches), `enterStillClearsSelection`, `likeSuggestionRowsAndHint`, `pasteLiteralResolves`, `findSimilarAppliesWithoutDialog` (this one lives beside the Main.qml behaviour; if the harness cannot load Main.qml, test `Library::findSimilar` in `tst_database`/a small `tst_library` instead and note it).
+- [ ] **Step 1: Write the failing tests** in `tests/tst_querybuilder.cpp`: `likeChipShowsPrefixTierAndThumbnail` (set text `like:3fa9c2d1@close`, assert one chip, its label text, and that the thumbnail `Image` exists with the mock's `thumbPath`), `firstClickSelectsSecondOpensPopover`, `atKeyOpensPopoverAndChangesTier` (serialized text becomes `…@related`, `parsed.canonical` matches), `enterStillClearsSelection`, `likeSuggestionRowsAndHint`, `pasteLiteralResolves`, `findSimilarAppliesWithoutDialog` (this one lives beside the Main.qml behavior; if the harness cannot load Main.qml, test `Library::findSimilar` in `tst_database`/a small `tst_library` instead and note it).
 
 - [ ] **Step 2: Run** `ctest --test-dir build -R tst_querybuilder --output-on-failure` — Expected: FAIL.
 
@@ -466,7 +466,7 @@ git commit -m "Add Find similar and the like: chip with its tier popover"
 
 - [ ] **Step 1: README.** Feature bullet: "**Find similar** — right-click a photo to narrow the gallery to its re-encodes, crops and mirrored copies, or to other shots of the same scene; save it as a smart album; or write it yourself as `like:3fa9c2@close`." OQL table rows: `like:<photo>` and `like:<photo>@<tier>` with the five tiers in one line each, the three reference forms, and the note that the default is `near`. CLI: an example `omapic query 'like:3fa9c2@close -is:fav'`, `omapic phash photo.jpg`, `omapic query --json` now listing `similarity`, `--strict` noting pending fingerprints. Library compatibility: the first launch after upgrading fingerprints every photo once in the background on all cores, reported in the status bar while the gallery stays usable, reading cached thumbnails where it can; `like:` queries fill in as it runs; later imports are followed by the same pass.
 
-- [ ] **Step 2: Full verification.** `cmake --build build && ctest --test-dir build --output-on-failure` — Expected: all PASS. Then on a real library: time an import of a folder before and after (should be unchanged within noise); watch the pass finish; `omapic query --count 'like:<prefix>'` returns at least 1 (the reference itself); a JPEG re-encode of a photo dropped into the folder appears at `same` after the next rescan's pass; a mirrored copy appears at `same`; a centred square crop appears at `close` and not at `near`.
+- [ ] **Step 2: Full verification.** `cmake --build build && ctest --test-dir build --output-on-failure` — Expected: all PASS. Then on a real library: time an import of a folder before and after (should be unchanged within noise); watch the pass finish; `omapic query --count 'like:<prefix>'` returns at least 1 (the reference itself); a JPEG re-encode of a photo dropped into the folder appears at `same` after the next rescan's pass; a mirrored copy appears at `same`; a centered square crop appears at `close` and not at `near`.
 
 - [ ] **Step 3: Commit**
 
@@ -480,6 +480,6 @@ git commit -m "Document the like: predicate and Find similar"
 ## Deferred (not in this plan)
 
 - Sort by similarity (`photosort::Mode::Similarity`), offered when the applied query holds exactly one `like:` term.
-- A colour fingerprint beside the set.
+- A color fingerprint beside the set.
 - Find similar from the viewer, slideshow, triage view or details panel.
 - Library-wide near-duplicate clustering.

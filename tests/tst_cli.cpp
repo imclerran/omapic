@@ -44,7 +44,7 @@ private slots:
     void init();
     void cleanup();
 
-    void dispatchRecognisesSubcommandsOnly();
+    void dispatchRecognizesSubcommandsOnly();
     void optionsAnywhereBeforeDoubleDash();
     void parseValidatesOptions();
     void helpAndUsage();
@@ -93,7 +93,7 @@ private:
     // duplicate copy, and one file missing from disk.
     void seedLibrary();
     // Give the seeded photos fingerprint sets: a.jpg (and its copy c.jpg) with a
-    // full frame whose centre square is b.jpg's full frame, d.jpg unrelated,
+    // full frame whose center square is b.jpg's full frame, d.jpg unrelated,
     // gone.jpg and e.jpg left pending. Adds on/real.png, a real image, with the
     // set computed from its pixels, and writes a byte-identical copy outside the
     // library at outside/real-copy.png.
@@ -200,7 +200,7 @@ void TestCli::seedLibrary()
     QSqlDatabase::removeDatabase(QStringLiteral("seed"));
 }
 
-void TestCli::dispatchRecognisesSubcommandsOnly()
+void TestCli::dispatchRecognizesSubcommandsOnly()
 {
     QVERIFY(cli::isSubcommand(QStringLiteral("query")));
     QVERIFY(cli::isSubcommand(QStringLiteral("slideshow")));
@@ -225,7 +225,7 @@ void TestCli::optionsAnywhereBeforeDoubleDash()
     cli::Options o = cli::parse({QStringLiteral("query"), QStringLiteral("-people")});
     QVERIFY(o.error.isEmpty());
     QCOMPARE(o.query, QStringLiteral("-people"));
-    // Long options are recognised after the query has started too, with their
+    // Long options are recognized after the query has started too, with their
     // values; the query is what's left.
     o = cli::parse({QStringLiteral("query"), QStringLiteral("beach"), QStringLiteral("--count")});
     QVERIFY(o.error.isEmpty());
@@ -355,7 +355,7 @@ void TestCli::queryScopeFlags()
 {
     seedLibrary();
     QString out;
-    // Folder state lives in the library, so it is honoured: off/e.jpg is under
+    // Folder state lives in the library, so it is honored: off/e.jpg is under
     // a disabled folder and stays out unless --include-disabled asks for it.
     QCOMPARE(run({QStringLiteral("query"), QStringLiteral("beach")}, &out), cli::kExitMatches);
     QVERIFY(!out.contains(QStringLiteral("off/e.jpg")));
@@ -464,7 +464,7 @@ void TestCli::queryWithLikeTerm()
     QCOMPARE(out, QStringLiteral("1\n"));
     QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--count"), QStringLiteral("--all-copies"), QStringLiteral("like:a1a1a1")}, &out), cli::kExitMatches);
     QCOMPARE(out, QStringLiteral("2\n"));
-    // close reaches b.jpg through the reference's centre square.
+    // close reaches b.jpg through the reference's center square.
     QCOMPARE(run({QStringLiteral("query"), QStringLiteral("like:a1a1a1@close")}, &out), cli::kExitMatches);
     QCOMPARE(out, path(QStringLiteral("on/a.jpg")) + '\n' + path(QStringLiteral("on/b.jpg")) + '\n');
     QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--count"), QStringLiteral("like:a1a1a1@close -sunset")}, &out), cli::kExitMatches);
@@ -1095,7 +1095,7 @@ void TestCli::resolveMediaForView()
 
 void TestCli::slideshowIgnoresSavedSettings()
 {
-    // The gallery's settings file, with every slideshow behaviour turned on and
+    // The gallery's settings file, with every slideshow behavior turned on and
     // a non-default interval, in the place QSettings would read it from.
     QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, path(QStringLiteral("config")));
     QCoreApplication::setOrganizationName(QStringLiteral("omapic"));

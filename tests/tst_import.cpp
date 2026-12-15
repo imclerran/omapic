@@ -55,7 +55,7 @@ private slots:
     void migrationReportsWhetherAnythingChanged();
     void readDisplaySizeOfPlainImage();
     void orientedSizeSwapsForRotatedExif();
-    void readDisplaySizeHonoursVideoRotation();
+    void readDisplaySizeHonorsVideoRotation();
     void importAssignsAutoTags();
     void inPlaceEditRecomputesAutoTags();
     void migrationBackfillsDimensions();
@@ -582,7 +582,7 @@ void TestImport::orientedSizeSwapsForRotatedExif()
     QCOMPARE(readPhotoMetadata(p, false).dimensions, QStringLiteral("20 × 40"));
 }
 
-void TestImport::readDisplaySizeHonoursVideoRotation()
+void TestImport::readDisplaySizeHonorsVideoRotation()
 {
     if (QStandardPaths::findExecutable(QStringLiteral("ffmpeg")).isEmpty()
         || QStandardPaths::findExecutable(QStringLiteral("ffprobe")).isEmpty())

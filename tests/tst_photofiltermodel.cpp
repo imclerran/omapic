@@ -689,7 +689,7 @@ void TestPhotoFilterModel::advancedQueryGateCombinesWithSelection()
 }
 
 namespace {
-// A complete fingerprint set with the given full frame and centre-square
+// A complete fingerprint set with the given full frame and center-square
 // window; the other windows are fillers at least 32 bits from everything else
 // used here, so only the intended pairs are ever close.
 fingerprint::Set setOf(quint64 full, quint64 square)
@@ -709,7 +709,7 @@ fingerprint::Set setOf(quint64 full, quint64 square)
 void TestPhotoFilterModel::likeTermReachesEverySurface()
 {
     const quint64 kFull = 0xF0F0F0F0F0F0F0F0ULL;   // the reference's full frame
-    const quint64 kSquare = 0x0F0F0F0F0F0F0F0FULL; // its centre square: 64 bits away
+    const quint64 kSquare = 0x0F0F0F0F0F0F0F0FULL; // its center square: 64 bits away
     const quint64 kOther = 0x00FF00FF00FF00FFULL;  // 32 bits from both
     const int tagged = 7;
     Photo ref = makePhoto(1, QStringLiteral("/p/ref.jpg"), QStringLiteral("ref.jpg"), {tagged});

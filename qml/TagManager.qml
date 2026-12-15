@@ -675,7 +675,7 @@ Dialog {
                         readonly property bool active: root.categoryFilter === fchip.filterValue
                         readonly property color tint: root.categoryColor(fchip.colorSlot)
                         // Active fill: the category color for a category chip, a
-                        // neutral grey for the non-category chips (All / Uncategorized)
+                        // neutral gray for the non-category chips (All / Uncategorized)
                         // so selection doesn't borrow the accent / a category color.
                         readonly property color selFill: fchip.colorSlot >= 0 ? fchip.tint : sys.mid
 

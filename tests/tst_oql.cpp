@@ -267,7 +267,7 @@ void TestOql::quotesEndTerms()
 void TestOql::parenAtTermStartAlwaysOpensGroup()
 {
     // Even though a tag "(untitled)" exists, a bare "(untitled)" is a group
-    // around the tag "untitled"; the quoted form is the parenthesised tag.
+    // around the tag "untitled"; the quoted form is the parenthesized tag.
     QCOMPARE(parsed(QStringLiteral("(untitled)"), m_vocab), Node::tag(UntitledBare, QStringLiteral("untitled")));
     QCOMPARE(parsed(QStringLiteral("\"(untitled)\""), m_vocab), Node::tag(Untitled, QStringLiteral("(untitled)")));
     // Inside a longest match '(' is ordinary: "dinner (2019)" beats "dinner".
@@ -524,7 +524,7 @@ void TestOql::spansCoverTerms()
     QCOMPARE(neg.span.length, 22); // "-(sunset | album:Trip)"
     const Node &group = neg.children.first();
     QCOMPARE(group.span.start, 10);
-    QCOMPARE(group.span.length, 21); // the parenthesised OR, parens included
+    QCOMPARE(group.span.length, 21); // the parenthesized OR, parens included
     QCOMPARE(group.children.at(1).span.start, 20);
     QCOMPARE(group.children.at(1).span.length, 10); // "album:Trip"
     QCOMPARE(r.root.span.start, 2);

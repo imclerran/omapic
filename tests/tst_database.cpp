@@ -779,7 +779,7 @@ void TestDatabase::sidecarTagsForPhotoClassifies()
 {
     const int photo = m_db->insertPhoto(QStringLiteral("/p/x.jpg"), QStringLiteral("HASHX"));
 
-    // A categorised tag, an uncategorised tag, an album, and Favorites.
+    // A categorized tag, an uncategorized tag, an album, and Favorites.
     const int placesCat = m_db->insertCategory(QStringLiteral("Places"), 0);
     const int spain = m_db->ensureTag(QStringLiteral("Spain"));
     m_db->setTagCategory(spain, placesCat);

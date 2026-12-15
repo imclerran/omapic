@@ -17,7 +17,7 @@
 // is a later phase.
 namespace sidecar {
 
-// A (category, tag) pair. An empty category means an uncategorised tag.
+// A (category, tag) pair. An empty category means an uncategorized tag.
 using CategorizedTag = QPair<QString, QString>;
 
 // Tags parsed out of a sidecar. `flat` are plain keywords (dc:subject);
@@ -36,7 +36,7 @@ struct ParsedTags {
 // Split a hierarchical keyword into {category, tag}. The separator is '|'
 // (Lightroom's hierarchicalSubject) or '/' (digiKam / Microsoft). The first
 // component is the category; the remainder, rejoined with '/', is the tag. A
-// keyword with no separator becomes an uncategorised tag ({"", keyword}).
+// keyword with no separator becomes an uncategorized tag ({"", keyword}).
 CategorizedTag splitHierarchical(const QString &keyword);
 
 // Path of the XMP sidecar omapic would read for `photoPath`: "<photoPath>.xmp"

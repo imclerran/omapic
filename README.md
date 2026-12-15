@@ -192,7 +192,7 @@ for 4 seconds, in order, with cuts between them, unless a flag says otherwise:
 The command line depends only on its arguments, its environment variables and
 the library. It never reads the gallery's saved settings, so a command behaves
 the same whatever was last clicked in the app; the one piece of library state
-it honours is which folders are enabled, because that is part of the library
+it honors is which folders are enabled, because that is part of the library
 itself.
 
 Long options go anywhere before `--`, before or after the query
@@ -232,7 +232,7 @@ and query words: tag names by default, album names after `album:`, category
 names after `cat:`, the `is:` values, files after `like:` and the tiers after
 `like:…@` — all fetched from omapic as you type (`omapic tags --tsv`,
 `omapic predicates is --tsv`, …), so `OMAPIC_LIBRARY` and
-a `--library` already on the line are honoured and the vocabulary never goes
+a `--library` already on the line are honored and the vocabulary never goes
 stale. zsh and fish show each tag's category and photo count next to it. Names
 with spaces or shell characters are inserted quoted.
 

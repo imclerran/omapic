@@ -385,7 +385,7 @@ private:
         return true;
     }
 
-    // `key:` has been recognised at m_pos. The value is read according to the
+    // `key:` has been recognized at m_pos. The value is read according to the
     // key: a closed word for is:, a name (bare longest match or quoted) for
     // album: and cat:.
     bool parsePredicate(int keyIndex, Operand &out)

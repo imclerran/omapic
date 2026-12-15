@@ -26,7 +26,7 @@
 
 1. A library where the user already has a tag literally named `portrait`: bare `portrait` in a query must mean the user tag, `is:portrait` the automatic one, and neither may merge or shadow the other. (Task 4 test `bareNamePrefersUserTag`.)
 2. A JPEG whose EXIF orientation is 6 or 8 with a landscape pixel buffer must classify as portrait. (Task 3 test `orientedSizeSwapsForRotatedExif`.)
-3. A video rotated 90° in its stream metadata must classify by display size. (Task 3, `readDisplaySize` honours rotation; test skipped when ffprobe is absent.)
+3. A video rotated 90° in its stream metadata must classify by display size. (Task 3, `readDisplaySize` honors rotation; test skipped when ffprobe is absent.)
 4. An in-place edit that turns a landscape file into a portrait one must flip the tag on the next rescan and never leave both. (Task 9 test `inPlaceEditRecomputesAutoTags`.)
 5. Trash-and-undo must bring the photo back with its dimensions and automatic tags without a disk read. (Task 2 test `restorePhotoRowKeepsDimensionsAndAutoTags`.)
 
@@ -279,7 +279,7 @@ void TestImport::orientedSizeSwapsForRotatedExif()
 }
 ```
 ```cpp
-void TestImport::readDisplaySizeHonoursVideoRotation()
+void TestImport::readDisplaySizeHonorsVideoRotation()
 {
     if (QStandardPaths::findExecutable(QStringLiteral("ffmpeg")).isEmpty()
         || QStandardPaths::findExecutable(QStringLiteral("ffprobe")).isEmpty())
@@ -310,7 +310,7 @@ Add `#include <QImageWriter>`, `#include <QProcess>`, `#include <QSize>`, `#incl
 
 ```bash
 git add src/photometadata.h src/photometadata.cpp tests/tst_import.cpp
-git commit -m "Read a photo's display size at import, honouring EXIF orientation and video rotation"
+git commit -m "Read a photo's display size at import, honoring EXIF orientation and video rotation"
 ```
 
 ---
@@ -645,7 +645,7 @@ git commit -m "Assign automatic tags on import, backfill and rescan, and expose 
 - Produces: `AutoTagIcon { property string name; property color color; implicitWidth/Height: 12 }` drawing with `Canvas`: photo = frame + mountain polyline, video = frame + play triangle, portrait = tall rounded rect, landscape = wide rounded rect, square = square. Strokes 1.5px in `color`.
 - `TagModel::AutomaticRole` → role name `"automatic"` (bool, from `TagInfo::automatic`).
 
-- [ ] **Step 1: Add the role** to `TagModel` and the QML file to CMake; build: `cmake --build build` — Expected: PASS (no behaviour change yet).
+- [ ] **Step 1: Add the role** to `TagModel` and the QML file to CMake; build: `cmake --build build` — Expected: PASS (no behavior change yet).
 
 - [ ] **Step 2: Implement `AutoTagIcon.qml`** per the shapes above; repaint on `color`/`name` change (`onColorChanged: requestPaint()`).
 
@@ -656,7 +656,7 @@ git commit -m "Assign automatic tags on import, backfill and rescan, and expose 
   D=/tmp/claude-1000/-home-ian/0992e291-ebc6-4886-913c-180ceb9ebe37/scratchpad/xdg/omapic
   mkdir -p "$D" && cp ~/.local/share/omapic/library.db "$D/" && cmake --build build && XDG_DATA_HOME="$(dirname "$D")" ./build/omapic
   ```
-  Expected: an "Automatic" group of grey, iconed chips above "Your tags"; clicking `portrait` filters; match-all narrows the automatic counts. No QML warnings in the terminal.
+  Expected: an "Automatic" group of gray, iconed chips above "Your tags"; clicking `portrait` filters; match-all narrows the automatic counts. No QML warnings in the terminal.
 
 - [ ] **Step 5: Commit**
 
@@ -712,12 +712,12 @@ void TestQueryBuilder::autoTagRowsAndSerialization()
 - [ ] **Step 3: Implement the QML**:
   - `QueryBuilder.predicateRows`: insert after `is:untagged`: `is:photo` "a photo", `is:video` "a video", `is:portrait` "taller than wide", `is:landscape` "wider than tall", `is:square` "about 1:1" (all `qsTr`). `serializeToken`/`chipLabel` already handle `pred` with `name === "is"`.
   - `DetailPanel.refreshChips`: carry `automatic: t.automatic === true`; in multi mode drop rows where `automatic && t.count < n`. Chip delegate: when `modelData.automatic`: `color: sys.alternateBase`, `border.color: sys.mid`, no `MouseArea` enablement, no tooltip, `AutoTagIcon` before the label, `ToolButton` ✕ `visible: !modelData.automatic`.
-  - `TriageSidebar.TagChip`: add `property bool automatic: false`; grey styling and an `AutoTagIcon` when set; in the chips Repeater pass `automatic: modelData.automatic === true` and make the ✕ `visible: !modelData.automatic`.
+  - `TriageSidebar.TagChip`: add `property bool automatic: false`; gray styling and an `AutoTagIcon` when set; in the chips Repeater pass `automatic: modelData.automatic === true` and make the ✕ `visible: !modelData.automatic`.
   - `PhotoDelegate`: `property string orientation: ""`; badge `visible: root.orientation !== "" || root.tagCount > 0`; replace the single Label with a `Row { spacing: 5 }` of `AutoTagIcon { name: root.orientation; color: "white"; visible: root.orientation !== "" }`, a `Label { text: "|"; visible: icon.visible && root.tagCount > 0; color: Qt.rgba(1,1,1,0.5) }`, and `Label { text: "🏷 " + root.tagCount; visible: root.tagCount > 0 }`. Width/height follow the row's implicit size + padding.
   - Callers: `orientation: model.orientation || ""` (Main.qml grid), `orientation: hasPhoto ? (photo.orientation || "") : ""` (Timeline), `orientation: cell.photo ? (cell.photo.orientation || "") : ""` (Folder, Album).
-  - `TagPicker`: same two-section layout as the sidebar (captions "Automatic" / "Your tags"), automatic chips grey with icon; `chosen` fill `sys.mid`. Selection still flows through `selectedIds`.
+  - `TagPicker`: same two-section layout as the sidebar (captions "Automatic" / "Your tags"), automatic chips gray with icon; `chosen` fill `sys.mid`. Selection still flows through `selectedIds`.
 
-- [ ] **Step 4: Run** `ctest --test-dir build --output-on-failure` and the app as in Task 7 Step 4. Expected: test PASS; details panel lists grey iconed chips first with no ✕; selecting a portrait and a landscape photo shows only `photo`; thumbnails show `▯ | 🏷 3`-style badges; the smart-album Basic editor shows the Automatic group and saving a picked `portrait` produces the text `is:portrait`; the Advanced builder offers `is:portrait` when typing `is:p`.
+- [ ] **Step 4: Run** `ctest --test-dir build --output-on-failure` and the app as in Task 7 Step 4. Expected: test PASS; details panel lists gray iconed chips first with no ✕; selecting a portrait and a landscape photo shows only `photo`; thumbnails show `▯ | 🏷 3`-style badges; the smart-album Basic editor shows the Automatic group and saving a picked `portrait` produces the text `is:portrait`; the Advanced builder offers `is:portrait` when typing `is:p`.
 
 - [ ] **Step 5: Commit**
 

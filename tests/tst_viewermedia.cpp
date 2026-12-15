@@ -22,7 +22,7 @@
 // generated clip, hide the window the way the hosts do (visibility, not the Esc
 // handler), and check that playback stops with it.
 //
-// Needs ffmpeg to synthesise the clip and a Qt Multimedia backend that plays in
+// Needs ffmpeg to synthesize the clip and a Qt Multimedia backend that plays in
 // the offscreen platform; the test skips when either is missing.
 class TestViewerMedia : public QObject {
     Q_OBJECT
@@ -53,7 +53,7 @@ void TestViewerMedia::initTestCase()
     QQuickStyle::setStyle(QStringLiteral("Basic"));
     const QString ffmpeg = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
     if (ffmpeg.isEmpty())
-        QSKIP("ffmpeg not found; cannot synthesise a test clip");
+        QSKIP("ffmpeg not found; cannot synthesize a test clip");
     QVERIFY(m_dir.isValid());
     m_clip = m_dir.filePath(QStringLiteral("clip.mp4"));
     // Two seconds of test pattern with a sine tone, so the clip has an audio

@@ -94,10 +94,10 @@ Rectangle {
 
         // Categorized tags take their category's color on the
         // border, a light tint when idle and a solid fill when
-        // selected. Uncategorized tags keep a neutral grey border
-        // and, when selected, a matching grey fill — so selection
+        // selected. Uncategorized tags keep a neutral gray border
+        // and, when selected, a matching gray fill — so selection
         // never borrows one of the category palette colors. Automatic
-        // tags are uncategorized, so they get that same grey treatment.
+        // tags are uncategorized, so they get that same gray treatment.
         readonly property bool categorized: chip.colorSlot >= 0
         readonly property color tint: root.categoryColor(chip.colorSlot)
         readonly property color selFill: chip.categorized ? chip.tint : sys.mid

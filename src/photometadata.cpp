@@ -78,7 +78,7 @@ QDateTime parseVideoCreationTime(const QString &s)
 {
     if (s.isEmpty())
         return {};
-    QDateTime dt = QDateTime::fromString(s, Qt::ISODate); // honours the trailing Z
+    QDateTime dt = QDateTime::fromString(s, Qt::ISODate); // honors the trailing Z
     if (!dt.isValid()) // ffmpeg sometimes emits microseconds, which ISODate rejects
         dt = QDateTime::fromString(s.left(19), QStringLiteral("yyyy-MM-ddTHH:mm:ss"));
     if (!dt.isValid())
