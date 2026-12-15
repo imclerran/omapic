@@ -323,16 +323,28 @@ photo on its own; the prefix is what the user can carry into Text mode, the
 CLI or a smart album, and showing it on the chip teaches that. The thumbnail
 is looked up by content hash; when the photo is gone the chip shows a generic
 icon and the `#` literal, with the recorded file name as a tooltip. Hovering
-the chip shows a larger preview and the file name. Clicking it opens a
-popover: five stops labelled with the tier names and a one-line description
-each, the live match count under them. The Enter / Tab / negate / select
-behaviours are those of any predicate chip.
+the chip shows a larger preview and the file name. Clicking it opens the
+tier popover: five rows, the current one marked, the live match count under
+them. Each row pairs the tier word with a short detail in the register of the
+builder's existing predicate rows ("in Favorites", "taller than wide"); the
+longer descriptions in the tier table are for the README, not the UI:
+
+| tier | detail |
+|---|---|
+| `same` | re-encodes and resizes |
+| `near` | near-duplicates |
+| `close` | crops and edits |
+| `related` | same scene, different shot |
+| `loose` | passing resemblance |
+
+The Enter / Tab / negate / select behaviours are those of any predicate chip.
 
 **Typing `like:` by hand.** The suggestion dropdown offers "the selected
 photo(s)" when the gallery has a selection (one row per photo, thumbnail and
 file name), and otherwise a single hint row, "Right-click a photo and choose
-Find similar…". After a chip exists, typing `@` offers the five tiers.
-Pasting text with a valid prefix or `#` literal resolves like any other paste.
+Find similar…". After a chip exists, typing `@` offers the five tiers with
+the same details as the popover, so the two paths read identically. Pasting
+text with a valid prefix or `#` literal resolves like any other paste.
 
 **Text mode** shows the canonical text as the formatter writes it.
 
