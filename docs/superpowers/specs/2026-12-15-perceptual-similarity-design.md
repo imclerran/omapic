@@ -315,11 +315,18 @@ tier, or Save as smart album. *Builder's call*: whether it replaces or
 appends to an Advanced query that is already applied; replacing is the
 expected behaviour.
 
-**Chip.** A `like:` chip shows a small thumbnail of the reference (looked up
-by content hash; a generic icon when the photo is gone) and the tier word.
-Clicking the chip opens a popover: five stops labelled with the tier names and
-a one-line description each, the live match count under them. The Enter /
-Tab / negate / select behaviours are those of any predicate chip.
+**Chip.** A `like:` chip reads like its text form: a small thumbnail of the
+reference, then `like:3fa9c2@close`, the same prefix and tier the formatter
+writes (the tier shown even when it is the default `near`, so the chip always
+says what it does). The thumbnail at chip size is too small to identify a
+photo on its own; the prefix is what the user can carry into Text mode, the
+CLI or a smart album, and showing it on the chip teaches that. The thumbnail
+is looked up by content hash; when the photo is gone the chip shows a generic
+icon and the `#` literal, with the recorded file name as a tooltip. Hovering
+the chip shows a larger preview and the file name. Clicking it opens a
+popover: five stops labelled with the tier names and a one-line description
+each, the live match count under them. The Enter / Tab / negate / select
+behaviours are those of any predicate chip.
 
 **Typing `like:` by hand.** The suggestion dropdown offers "the selected
 photo(s)" when the gallery has a selection (one row per photo, thumbnail and
