@@ -189,27 +189,34 @@ window; a JPEG quality-50 re-encode is 0.3 bits.
 - Nothing is written to sidecars or `content_tags`. The fingerprint is
   derived data, recomputable from the file.
 
-### Fingerprint module
+### Fingerprint modules
 
-A new core module, `perceptualhash.h/.cpp`, no GUI or database dependency
-(like `autotags.h`):
+Two new modules, split by dependency, since hashing needs Qt Gui (a `QImage`)
+while OQL evaluation in `omapic-core` must not:
 
-- `quint64 hash(const QImage &)` — takes any image at least 128 px on the
+- `fingerprint.h/.cpp` (core, no GUI or database dependency, like
+  `autotags.h`): the six-slot fingerprint set with a count (1 for a `#`
+  literal, 6 when complete), the five tiers with their maximum distances and
+  display names, `int distance(quint64, quint64)` (popcount of the XOR), the
+  tier rule of *Fingerprint set* below, pack/unpack of the 40-byte blob, and
+  the 16-hex literal helpers.
+- `perceptualhash.h/.cpp` (app and test library, needs Qt Gui):
+  `quint64 hash(const QImage &)` — takes any image at least 128 px on the
   short side with orientation already applied; converts to luminance,
-  smooth-scales to 32×32, DCTs, thresholds.
-- `int distance(quint64, quint64)` — popcount of the XOR.
-- `FingerprintSet hashSet(const QImage &)` — the six fingerprints of
-  *Fingerprint set*, computed from one decoded image.
-- Pack/unpack of the 40-byte blob, and formatting helpers for the 16-hex
-  literal form.
+  smooth-scales to 32×32, DCTs, thresholds — and `hashSet(const QImage &)`,
+  the six fingerprints computed from one decoded image, plus decoding a
+  library file for fingerprinting as described next.
+- `thumbcache.h/.cpp` (core): the thumbnail cache key and directory, extracted
+  from `thumbnailprovider.cpp` so the provider and the fingerprint decode
+  share one implementation.
 
 Hash input: the cached thumbnail when one exists and is at least 128 px on
 the short side (whole frame, orientation applied, about one bit of JPEG
 noise), else a downscaled decode of the original the way `makeThumbnail`
-does it. Thumbnail boxes are twice the cell size, 240 to 640 px, so the
-fallback is needed only for extreme aspect ratios at the smallest size.
-Videos: the ffmpegthumbnailer frame. *Builder's call*: whether the thumbnail
-is looked up by recomputing its cache key or by a small shared helper.
+does it. Thumbnail requests snap to a ladder of 384, 768 and 1024 px boxes,
+so a 384-box thumbnail drops below 128 px on the short side only past a 3:1
+aspect ratio; the fallback is for panoramas and an empty cache. Videos: the
+ffmpegthumbnailer frame.
 
 ### When the fingerprint is (re)computed
 
@@ -217,18 +224,27 @@ Fingerprinting is **never inline with import or rescan**. Import reads bytes
 and headers only and stays as fast as it is; fingerprints come from one
 deferred worker pass, `fingerprintPass()`, that runs:
 
-1. At open, after the hash, capture-time and dimension backfills, with the
-   same progress reporting ("Preparing library…") when there is a backlog.
-2. After every import and every rescan that inserted rows, queued on the
-   worker behind them and reporting in the status bar like a rescan.
+1. At open, queued on the worker behind the migration backfills, the launch
+   rescan and the hash resample, requested only when there is a backlog. It
+   reports in the non-blocking status bar under its own label
+   ("Fingerprinting photos…"), the pattern of "Optimizing media hashes…",
+   never under the modal "Preparing library…", so the gallery stays usable
+   while it runs.
+2. After every import and every rescan, queued on the worker behind them
+   and reporting in the status bar the same way. A pass with nothing to do
+   exits at once, so the unconditional request costs one count query.
 3. Over `photos WHERE phash IS NULL AND (width IS NULL OR width > 0)`,
    decoding on a thread pool sized to the cores (the thumbnail provider's
    pattern) and writing results in batches on the worker. The gallery stays
    usable; a `like:` query before it finishes sees the photos done so far,
    and the CLI says how many are pending.
 
-The pass writes through one routine, `setPhotoFingerprints(photoId, set)`.
-Other paths only make rows eligible for it or restore them:
+Fingerprints are written through one routine,
+`setPhotoFingerprints(photoId, set)`, by the pass and by one other caller:
+Find similar on a photo the pass has not reached yet computes that photo's
+set on the spot and writes it, because the parser reads the reference set
+from the row on every parse. Every other path only makes rows eligible for
+the pass or restores them:
 
 - In-place edit (the rescan branch where the content hash changed) sets both
   columns NULL; the pass that follows the rescan recomputes them.
@@ -259,6 +275,12 @@ photo 3fa9c2" with the nearest prefixes as suggestions, or "Ambiguous photo
 3fa9c2: matches 3 photos, use more characters" listing them. Never a silent
 fallback.
 
+A prefix that resolves to a photo whose fingerprints are still pending is
+not an error: the term parses, carries an empty set and matches nothing
+until the pass reaches that photo, so a smart album saved mid-pass still
+loads. `--explain` and the builder's popover count line say "reference has
+no fingerprint yet".
+
 **Tiers.** `@<tier>` after the reference, default `near` when omitted.
 
 | tier | max differing bits | what it finds |
@@ -269,7 +291,7 @@ fallback.
 | `related` | 13 | a different shot of the same subject or composition |
 | `loose` | 18 | a passing resemblance, for exploration |
 
-The distances are constants in `perceptualhash.h`, tuned for 64-bit pHash and
+The distances are constants in `fingerprint.h`, tuned for 64-bit pHash and
 free to change. Under a binomial model of independent bits, a 50k-photo
 library produces about 1 false `related` match per 20 libraries and about 15
 false `loose` matches, which is why `loose` is the ceiling. An unknown tier is
@@ -277,12 +299,13 @@ an error listing all five.
 
 **Node.** `NodeKind::Similar` with:
 
-- `QVector<quint64> hashes` — the reference fingerprints (full frame first);
+- the reference fingerprint set, full frame first; a `#` literal carries only
+  the full frame;
 - `Tier tier`;
 - `QString contentHash` — the photo it came from, empty for a `#` literal;
 - `name` — a display label (the file name at creation), never authoritative.
 
-Equality compares the full-frame hash (`hashes[0]`) and `tier` only: the
+Equality compares the full-frame hash and `tier` only: the
 other five are tolerance data, recorded like the names on tag leaves, never
 identity. `span` as usual. `isLeaf()` holds.
 
@@ -314,7 +337,7 @@ name tables or wraps it.
 **Formatter.** For a Similar node whose `contentHash` still resolves, emit
 `like:<prefix>@<tier>` with `uniquePrefix(contentHash, 8)` at format time;
 `@near` is omitted since it is the default. Else emit
-`like:#<16 hex of hashes[0]>@<tier>`. Round-trip holds for both forms under
+`like:#<16 hex of the full frame>@<tier>`. Round-trip holds for both forms under
 the equality rule above: the prefix form re-reads the whole set from the row,
 and the literal re-reads the full frame, which is all equality compares. A
 `#` literal carries only the full-frame hash, so a term that loses its
@@ -373,8 +396,9 @@ windows. Off-centre crops are not covered and are not promised.
   - `Library::albumTiles`, three calls (album counts and thumbnails for the
     Albums view);
   - `Library::albumSlideshowSources`, `Library::advancedScopeIds`,
-    `Library::queryMatchCount` (the builder's live count),
-    `Library::tagScopeIds` (sidebar narrowing), one call each;
+    `Library::queryMatchCount` (the builder's live count), one call each;
+  - `Library::tagScopeIds` (sidebar narrowing), two calls (the applied
+    Advanced query and the album gate);
   - `cli.cpp` `resolveQuery` and the smart-album counts in `omapic albums`,
     one call each.
 - A Similar node matches when the photo has fingerprints and the tier's
@@ -460,8 +484,8 @@ text with a valid prefix or `#` literal resolves like any other paste.
 **Text mode** shows the canonical text as the formatter writes it.
 
 **Smart albums** need nothing: the album stores query text, and the Albums
-view already evaluates it. The reference thumbnail in the album's query
-preview comes from the chip rendering.
+view already evaluates it. The smart-album editor shows the chip; the Albums
+view shows no query text today and gains none here.
 
 **Sort by similarity** (later): a `photosort::Mode::Similarity` that is
 offered only when the applied Advanced query holds exactly one Similar node,
@@ -478,8 +502,12 @@ here so the node design accommodates it; not built in this change.
   reference fingerprints the term carries, and how many library photos have
   no fingerprint yet.
 - `--json` / `--jsonl` gain a `similarity` object per row when the query holds
-  exactly one Similar node: `{"distance": 4, "tier": "near"}` where `tier` is
-  the tightest tier the distance satisfies, null when past `loose`.
+  exactly one Similar node: `{"distance": 4, "tier": "near"}`. `distance` is
+  the widest rule's minimum over the eleven pairs; `tier` is the tightest
+  tier whose rule admits the photo, null when none does. The two are not a
+  function of each other: a crop matched through a window reports a small
+  distance with tier `close`, because `same` and `near` use the full frame
+  only. Omitted for a photo with no fingerprints.
 - `omapic predicates like` lists the three reference forms and five tiers for
   completion, and `like:` joins the key listing and the subcommand's help
   text (`cli.cpp`, "List the query predicate keys (album:, cat:, is:)").
@@ -495,17 +523,24 @@ here so the node design accommodates it; not built in this change.
   and the five tiers.
 - A CLI example and the `phash` subcommand.
 - Under Library compatibility: the first launch after upgrading fingerprints
-  every photo once under "Preparing library…", in the background and on all
-  cores, reading cached thumbnails where it can; `like:` queries fill in as it
-  goes. Later imports are followed by the same pass for the new files.
+  every photo once in the background, reported in the status bar, on all
+  cores, reading cached thumbnails where it can; the gallery stays usable and
+  `like:` queries fill in as it goes. Later imports are followed by the same
+  pass for the new files.
 
 ### Tests
 
+- `tst_fingerprint`: the tier table; distance, including symmetry; the tier
+  rule (`same`/`near` full frame only, `close` through the windows in both
+  directions, a one-slot literal against a six-slot photo); the 40-byte blob
+  packs and unpacks in order; the literal hex form round-trips.
 - `tst_perceptualhash`: synthetic images (gradients, plasma, checkerboards).
   A JPEG re-encode and a 50 % resize land within 3 bits; a mirror lands far
-  from the original but within `close` of the mirror reference hash; a 20 %
-  centred crop lands within `close` through the window set; two different
-  images land past 20; distance is symmetric; the literal form round-trips.
+  from the original but within `close` of the mirror reference hash; a
+  centred square crop and a border crop keeping the central 80 % both land
+  within `close` through the window set; two different images land past 20;
+  the set order is fixed; the decode helper prefers a cached thumbnail of at
+  least 128 px on the short side and skips a 4:1 panorama's 384-box one.
 - `tst_oql`: parse, format and JSON round-trip for every reference form and
   tier; default tier omitted on format; the formatter's prefix lengthens when
   a second photo shares the first 8 characters; `#` fallback when the photo is
@@ -515,9 +550,9 @@ here so the node design accommodates it; not built in this change.
 - Evaluation: `same`/`near` use only the full-frame hash while `close` uses
   the set; no-fingerprint photo never matches and matches the negation;
   composition with tags, NOT, OR and album references.
-- `tst_perceptualhash` also: the original is found from a 20 % centred crop
-  at `close` through the original's windows (the reverse direction); the
-  40-byte blob packs and unpacks in order.
+- `tst_perceptualhash` also: the original is found from the square crop and
+  from the 80 % crop at `close` through the original's windows (the reverse
+  direction).
 - Database: upgrade to v19 adds both columns; the pass query skips
   `width = 0`; `setPhotoFingerprints` round-trips the signed integer and the
   blob; snapshot restore carries both; in-place edit nulls them and the
