@@ -54,6 +54,8 @@ private slots:
     void prefixLookupCoversSampledHashes();
     void uniqueHashPrefixLengthens();
     void snapshotCarriesFingerprints();
+    void dbVocabularyAnswersPhotoLookups();
+    void dbVocabularyDoesNotCopyPhotos();
 
     // Smart albums (saved queries)
     void createSmartAlbumValidatesAndRoundTrips();
@@ -2114,6 +2116,73 @@ void TestDatabase::snapshotCarriesFingerprints()
     m_db->deletePhoto(pending);
     m_db->restorePhotoRow(pendingRow);
     QCOMPARE(m_db->missingFingerprintCount(), 1);
+}
+
+void TestDatabase::dbVocabularyAnswersPhotoLookups()
+{
+    const int beach = m_db->ensureTag(QStringLiteral("beach"));
+    const int a = m_db->insertPhoto(QStringLiteral("/p/a.jpg"), QStringLiteral("3fa9c2d1e0aa1111"));
+    const int v = m_db->insertPhoto(QStringLiteral("/p/v.mp4"), QStringLiteral("s1:3fa9c2d1ffff2222"));
+    m_db->insertPhoto(QStringLiteral("/p/b.jpg"), QStringLiteral("3fb0000000000000")); // pending: no set yet
+    m_db->setPhotoFingerprints(a, sixSet(11));
+    m_db->setPhotoFingerprints(v, sixSet(22));
+
+    const DbVocabulary vocab(*m_db);
+    // The name tables are the ordinary ones.
+    QCOMPARE(vocab.resolve(oql::NameKind::Tag, QStringLiteral("beach")), beach);
+
+    oql::PhotoLookup l = vocab.resolvePhotoPrefix(QStringLiteral("3fa9c2d1e0"));
+    QCOMPARE(l.status, oql::PhotoLookup::Unique);
+    QCOMPARE(l.photo.contentHash, QStringLiteral("3fa9c2d1e0aa1111"));
+    QCOMPARE(l.photo.name, QStringLiteral("a.jpg"));
+    QVERIFY(l.photo.set == sixSet(11));
+    l = vocab.resolvePhotoPrefix(QStringLiteral("3FA9C2D1F")); // a sampled hash, by its hex part
+    QCOMPARE(l.status, oql::PhotoLookup::Unique);
+    QCOMPARE(l.photo.contentHash, QStringLiteral("s1:3fa9c2d1ffff2222"));
+    QVERIFY(l.photo.set == sixSet(22));
+    l = vocab.resolvePhotoPrefix(QStringLiteral("3fa9c2"));
+    QCOMPARE(l.status, oql::PhotoLookup::Ambiguous);
+    QCOMPARE(l.candidates, (QStringList{QStringLiteral("3fa9c2d1e"), QStringLiteral("3fa9c2d1f")}));
+    l = vocab.resolvePhotoPrefix(QStringLiteral("3fb000"));
+    QCOMPARE(l.status, oql::PhotoLookup::Unique);
+    QVERIFY(l.photo.set.isNull()); // a pending reference resolves, with no set
+    QCOMPARE(vocab.resolvePhotoPrefix(QStringLiteral("abcdef")).status, oql::PhotoLookup::None);
+
+    oql::PhotoEntry e;
+    QVERIFY(vocab.photoByHash(QStringLiteral("s1:3fa9c2d1ffff2222"), e));
+    QCOMPARE(e.name, QStringLiteral("v.mp4"));
+    QVERIFY(e.set == sixSet(22));
+    QVERIFY(!vocab.photoByHash(QStringLiteral("3fa9c2d1ffff2222"), e));
+    QCOMPARE(vocab.uniquePrefix(QStringLiteral("3fa9c2d1e0aa1111"), 8), QStringLiteral("3fa9c2d1e"));
+    QCOMPARE(vocab.uniquePrefix(QStringLiteral("3fb0000000000000"), 8), QStringLiteral("3fb00000"));
+
+    // End to end: the parser reads the reference set from the row, and the
+    // formatter writes the shortest unique prefix.
+    const oql::ParseResult r = oql::parse(QStringLiteral("beach like:3fa9c2d1e0@close"), vocab);
+    QVERIFY2(r.ok(), qPrintable(r.error.message));
+    QCOMPARE(r.root.children.size(), 2);
+    QCOMPARE(r.root.children[1].kind, oql::NodeKind::Similar);
+    QVERIFY(r.root.children[1].set == sixSet(11));
+    QCOMPARE(oql::format(r.root, vocab), QStringLiteral("beach like:3fa9c2d1e@close"));
+}
+
+void TestDatabase::dbVocabularyDoesNotCopyPhotos()
+{
+    for (int i = 0; i < 1000; ++i)
+        m_db->insertPhoto(QStringLiteral("/p/%1.jpg").arg(i),
+                          QStringLiteral("%1").arg(quint64(0x1000000000000000ULL) + quint64(i) * 0x100000001ULL, 16, 16, QLatin1Char('0')));
+    const DbVocabulary vocab(*m_db);
+    // No photo lands in the name tables...
+    QVERIFY(vocab.names(oql::NameKind::Tag).isEmpty());
+    QVERIFY(vocab.names(oql::NameKind::Album).size() <= 1); // Favorites
+    // ...and lookups are answered live, so a photo added after construction is
+    // found: the vocabulary holds no copy of the table.
+    const int late = m_db->insertPhoto(QStringLiteral("/p/late.jpg"), QStringLiteral("feedfacefeedface"));
+    m_db->setPhotoFingerprints(late, sixSet(5));
+    const oql::PhotoLookup l = vocab.resolvePhotoPrefix(QStringLiteral("feedfa"));
+    QCOMPARE(l.status, oql::PhotoLookup::Unique);
+    QVERIFY(l.photo.set == sixSet(5));
+    QCOMPARE(vocab.resolvePhotoPrefix(QStringLiteral("100000")).status, oql::PhotoLookup::Ambiguous);
 }
 
 void TestDatabase::restorePhotoRowKeepsDimensionsAndAutoTags()

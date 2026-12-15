@@ -21,8 +21,10 @@
 #include "database.h"
 #include "oql.h"
 #include "oqlsyntax.h"
+#include "perceptualhash.h"
 #include "photo.h"
 #include "photosort.h"
+#include "thumbcache.h"
 
 namespace cli {
 namespace {
@@ -228,6 +230,36 @@ int nameStart(const QString &word, int *key = nullptr)
 // known name, it was that quoted name, so it is quoted in OQL before parsing.
 // Anything else (several words, syntax, text already quoted) is still the
 // whole query as typed.
+// The command line's vocabulary: the app's, plus like:"<path>". A path that is
+// a library photo reads that photo's stored set (pending stays pending, which
+// --explain and --strict report); any other readable image or video is
+// decoded and fingerprinted on the spot, with no content hash to print.
+class CliVocabulary final : public DbVocabulary {
+public:
+    using DbVocabulary::DbVocabulary;
+    oql::PhotoLookup resolvePhotoPath(const QString &path) const override
+    {
+        oql::PhotoLookup out;
+        const QFileInfo info(path);
+        const QString absolute = info.absoluteFilePath();
+        const QString hash = m_db.photoHashForPath(absolute);
+        if (!hash.isEmpty() && photoByHash(hash, out.photo)) {
+            out.status = oql::PhotoLookup::Unique;
+            return out;
+        }
+        if (!info.isFile())
+            return out;
+        const QImage image = perceptualhash::decodeForFingerprint(absolute, isVideoPath(absolute), thumbcache::defaultDir());
+        const fingerprint::Set set = perceptualhash::hashSet(image);
+        if (set.isNull())
+            return out;
+        out.status = oql::PhotoLookup::Unique;
+        out.photo.name = info.fileName();
+        out.photo.set = set;
+        return out;
+    }
+};
+
 QString quoteLoneName(const QString &query, const oql::Vocabulary &vocab)
 {
     const QString trimmed = query.trimmed();
@@ -255,8 +287,7 @@ QString quoteLoneName(const QString &query, const oql::Vocabulary &vocab)
 
 int parseQuery(const Options &opts, Database &db, QTextStream &err, Parsed &out)
 {
-    oql::MapVocabulary vocab;
-    db.fillVocabulary(vocab);
+    const CliVocabulary vocab(db);
     const QString query = quoteLoneName(opts.query, vocab);
     const oql::ParseResult parsed = oql::parse(query, vocab);
     if (!parsed.ok()) {
@@ -318,7 +349,7 @@ int resolveQuery(const Options &opts, Database &db, const oql::Node &tree, QText
     for (const Photo &p : db.loadPhotos(/*activeOnly=*/!opts.includeDisabled)) {
         if (p.isDuplicate && !opts.allCopies)
             continue; // the flat view collapses copies by content hash
-        if (!oql::matches(tree, p.tagIds, ctx))
+        if (!oql::matches(tree, oql::PhotoFacts{p.tagIds, &p.fingerprints}, ctx))
             continue;
         if (!QFileInfo::exists(p.path)) {
             ++out.missing;
@@ -401,8 +432,7 @@ QVector<Photo> scopedPhotos(const Options &opts, Database &db)
 
 QVector<NameRow> nameRows(const Options &opts, Database &db)
 {
-    oql::MapVocabulary vocab;
-    db.fillVocabulary(vocab);
+    const DbVocabulary vocab(db);
     // Counting walks every photo; the plain list doesn't need to.
     const bool counting = opts.output != Output::Plain;
     QVector<Photo> photos;
@@ -480,7 +510,7 @@ QVector<NameRow> nameRows(const Options &opts, Database &db)
             if (counting) {
                 const oql::Node tree = oql::expand(sa.query, lookup, nullptr, sa.id);
                 for (const Photo &p : photos)
-                    if (oql::matches(tree, p.tagIds, ctx))
+                    if (oql::matches(tree, oql::PhotoFacts{p.tagIds, &p.fingerprints}, ctx))
                         ++r.count;
             }
             r.json = {

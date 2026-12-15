@@ -9,6 +9,7 @@
 #include <QQmlEngine>
 #include <QVector>
 
+#include "fingerprint.h"
 #include "photo.h"
 
 class PhotoModel : public QAbstractListModel {
@@ -33,6 +34,7 @@ public:
         TagCountRole,   // number of user-visible tags, for the tag-count sort
         AutoTagsRole,   // automatic tag display names (photo/video, orientation)
         OrientationRole, // "portrait"/"landscape"/"square", or "" when unknown
+        FingerprintsRole, // const fingerprint::Set *: the row's perceptual set, for like: (C++ only)
     };
 
     explicit PhotoModel(QObject *parent = nullptr);
@@ -67,3 +69,5 @@ private:
     QHash<int, int> m_idToRow;
     QHash<int, QStringList> m_aliasesByTagId; // canonical tag id -> its alias names
 };
+
+Q_DECLARE_METATYPE(const fingerprint::Set *)

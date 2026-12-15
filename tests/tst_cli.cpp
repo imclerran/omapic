@@ -7,6 +7,7 @@
 #include <QCoreApplication>
 
 #include <QDir>
+#include <QImage>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -25,8 +26,12 @@
 #include <QUrl>
 
 #include "autotags.h"
+#include "fingerprint.h"
+#include "perceptualhash.h"
 #include "cli.h"
 #include "database.h"
+#include "oql.h"
+#include "photo.h"
 
 // The command-line interface: argument dispatch, the headless commands against a
 // temporary library (scope and sort defaults, output shapes, exit codes, parse
@@ -55,6 +60,8 @@ private slots:
     void queryExpandsSmartAlbumReferences();
     void listCommands();
     void listCommandCounts();
+    void queryWithLikeTerm();
+    void albumsCountsLikeSmartAlbum();
     void listCommandJson();
     void predicatesCommand();
     void libraryChoice();
@@ -79,6 +86,12 @@ private:
     // Seed the library: a tagged photo set on disk, a disabled folder, a
     // duplicate copy, and one file missing from disk.
     void seedLibrary();
+    // Give the seeded photos fingerprint sets: a.jpg (and its copy c.jpg) with a
+    // full frame whose centre square is b.jpg's full frame, d.jpg unrelated,
+    // gone.jpg and e.jpg left pending. Adds on/real.png, a real image, with the
+    // set computed from its pixels, and writes a byte-identical copy outside the
+    // library at outside/real-copy.png.
+    void seedFingerprints();
     QString path(const QString &rel) const { return m_dir->filePath(rel); }
     QString dbPath() const { return m_dir->filePath(QStringLiteral("library.db")); }
     void touch(const QString &p);
@@ -155,12 +168,12 @@ void TestCli::seedLibrary()
     // off/e.jpg: beach, under the disabled folder.
     struct Row { const char *rel; QList<int> tags; qint64 taken; const char *hash; bool fav; bool exists; };
     const Row rows[] = {
-        {"on/b.jpg", {m_beach, m_sunset}, 2000, "hb", false, true},
-        {"on/a.jpg", {m_beach}, 3000, "ha", true, true},
-        {"on/sub/c.jpg", {m_beach}, 3000, "ha", false, true},
-        {"on/d.jpg", {m_people, m_paris}, 0, "hd", false, true},
-        {"on/gone.jpg", {m_beach}, 1000, "hg", false, false},
-        {"off/e.jpg", {m_beach}, 500, "he", false, true},
+        {"on/b.jpg", {m_beach, m_sunset}, 2000, "b2b2b2b2b2b2b2b2", false, true},
+        {"on/a.jpg", {m_beach}, 3000, "a1a1a1a1a1a1a1a1", true, true},
+        {"on/sub/c.jpg", {m_beach}, 3000, "a1a1a1a1a1a1a1a1", false, true},
+        {"on/d.jpg", {m_people, m_paris}, 0, "d4d4d4d4d4d4d4d4", false, true},
+        {"on/gone.jpg", {m_beach}, 1000, "e5e5e5e5e5e5e5e5", false, false},
+        {"off/e.jpg", {m_beach}, 500, "f6f6f6f6f6f6f6f6", false, true},
     };
     for (const Row &r : rows) {
         const QString p = path(QString::fromLatin1(r.rel));
@@ -374,6 +387,128 @@ void TestCli::querySortFlags()
     // tags: most-tagged first (b and d have two; name breaks the tie), then a.
     QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--sort"), QStringLiteral("tags"), all}, &out), cli::kExitMatches);
     QCOMPARE(names(), (QStringList{QStringLiteral("b.jpg"), QStringLiteral("d.jpg"), QStringLiteral("a.jpg")}));
+}
+
+namespace {
+const quint64 kFullA = 0xF0F0F0F0F0F0F0F0ULL;
+const quint64 kSquareA = 0x0F0F0F0F0F0F0F0FULL;
+const quint64 kOther = 0x00FF00FF00FF00FFULL;
+
+fingerprint::Set setOf(quint64 full, quint64 square)
+{
+    fingerprint::Set s;
+    s.count = fingerprint::kSetSize;
+    s.h[0] = full;
+    s.h[1] = 0xAAAAAAAAAAAAAAAAULL;
+    s.h[2] = square;
+    s.h[3] = 0x5555555555555555ULL;
+    s.h[4] = 0x3333333333333333ULL;
+    s.h[5] = 0xCCCCCCCCCCCCCCCCULL;
+    return s;
+}
+
+QImage realScene()
+{
+    QImage img(256, 192, QImage::Format_RGB32);
+    for (int y = 0; y < img.height(); ++y)
+        for (int x = 0; x < img.width(); ++x)
+            img.setPixel(x, y, qRgb(x, y, (x * y) & 0xFF));
+    for (int y = 40; y < 150; ++y)
+        for (int x = 30; x < 120; ++x)
+            img.setPixel(x, y, qRgb(250, 30, 30));
+    return img;
+}
+} // namespace
+
+void TestCli::seedFingerprints()
+{
+    Database db;
+    QVERIFY(db.open(dbPath(), QStringLiteral("fp")));
+    const auto idOf = [&](const QString &rel) {
+        for (const Photo &p : db.loadPhotos(/*activeOnly=*/false))
+            if (p.path == path(rel))
+                return p.id;
+        return -1;
+    };
+    db.setPhotoFingerprints(idOf(QStringLiteral("on/a.jpg")), setOf(kFullA, kSquareA));
+    db.setPhotoFingerprints(idOf(QStringLiteral("on/sub/c.jpg")), setOf(kFullA, kSquareA));
+    db.setPhotoFingerprints(idOf(QStringLiteral("on/b.jpg")), setOf(kSquareA, kOther));
+    db.setPhotoFingerprints(idOf(QStringLiteral("on/d.jpg")), setOf(kOther, kOther));
+
+    const QImage scene = realScene();
+    const QString real = path(QStringLiteral("on/real.png"));
+    QDir().mkpath(QFileInfo(real).absolutePath());
+    QVERIFY(scene.save(real));
+    const QString copy = path(QStringLiteral("outside/real-copy.png"));
+    QDir().mkpath(QFileInfo(copy).absolutePath());
+    QVERIFY(QFile::copy(real, copy));
+    const int realId = db.insertPhoto(real, QStringLiteral("c3c3c3c3c3c3c3c3"), 4000);
+    db.setPhotoFingerprints(realId, perceptualhash::hashSet(scene));
+    db = Database();
+    QSqlDatabase::removeDatabase(QStringLiteral("fp"));
+}
+
+void TestCli::queryWithLikeTerm()
+{
+    seedLibrary();
+    seedFingerprints();
+    QString out, err;
+    // near compares full frames: a.jpg only (c.jpg is a collapsed copy).
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--count"), QStringLiteral("like:a1a1a1")}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("1\n"));
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--count"), QStringLiteral("--all-copies"), QStringLiteral("like:a1a1a1")}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("2\n"));
+    // close reaches b.jpg through the reference's centre square.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("like:a1a1a1@close")}, &out), cli::kExitMatches);
+    QCOMPARE(out, path(QStringLiteral("on/a.jpg")) + '\n' + path(QStringLiteral("on/b.jpg")) + '\n');
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--count"), QStringLiteral("like:a1a1a1@close -sunset")}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("1\n"));
+    // A literal is a full frame on its own.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--count"), QStringLiteral("like:#0f0f0f0f0f0f0f0f")}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("1\n"));
+    // A pending reference parses and matches nothing.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--count"), QStringLiteral("like:e5e5e5@loose")}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(out, QStringLiteral("0\n"));
+    QVERIFY2(err.isEmpty(), qPrintable(err));
+    // Reference errors are usage errors.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("like:a1a1")}, &out, &err), cli::kExitUsage);
+    QVERIFY2(err.contains(QStringLiteral("at least 6 characters")), qPrintable(err));
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("like:a1a1a1@nearly")}, &out, &err), cli::kExitUsage);
+    QVERIFY2(err.contains(QStringLiteral("Unknown tier")), qPrintable(err));
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("like:012345")}, &out, &err), cli::kExitUsage);
+    QVERIFY2(err.contains(QStringLiteral("Unknown photo")), qPrintable(err));
+
+    // The path form: a library file reads its stored set; a file outside the
+    // library is decoded and hashed on the spot; a missing one is unknown.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("like:\"%1\"").arg(path(QStringLiteral("on/real.png")))}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, path(QStringLiteral("on/real.png")) + '\n');
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("like:\"%1\"@same").arg(path(QStringLiteral("outside/real-copy.png")))}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, path(QStringLiteral("on/real.png")) + '\n');
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("like:\"%1\"").arg(path(QStringLiteral("outside/nope.png")))}, &out, &err), cli::kExitUsage);
+    QVERIFY2(err.contains(QStringLiteral("Unknown photo")), qPrintable(err));
+}
+
+void TestCli::albumsCountsLikeSmartAlbum()
+{
+    seedLibrary();
+    seedFingerprints();
+    {
+        Database db;
+        QVERIFY(db.open(dbPath(), QStringLiteral("alike")));
+        QVERIFY(db.createSmartAlbum(QStringLiteral("Alike"),
+                                    oql::Node::similar(setOf(kFullA, kSquareA), fingerprint::Tier::Close,
+                                                       QStringLiteral("a1a1a1a1a1a1a1a1"), QStringLiteral("a.jpg"))) > 0);
+        db = Database();
+        QSqlDatabase::removeDatabase(QStringLiteral("alike"));
+    }
+    QString out;
+    QCOMPARE(run({QStringLiteral("albums"), QStringLiteral("--counts")}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Alike\t2\nBeachy\t1\nFavorites\t1\nTrip\t1\n"));
+    // Its query is written with the shortest unique prefix.
+    QCOMPARE(run({QStringLiteral("albums"), QStringLiteral("--json")}, &out), cli::kExitMatches);
+    const QJsonArray arr = QJsonDocument::fromJson(out.toUtf8()).array();
+    QCOMPARE(arr.first().toObject().value(QStringLiteral("name")).toString(), QStringLiteral("Alike"));
+    QCOMPARE(arr.first().toObject().value(QStringLiteral("query")).toString(), QStringLiteral("like:a1a1a1a1@close"));
 }
 
 void TestCli::queryOutputShapes()

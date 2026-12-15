@@ -78,6 +78,7 @@ void PhotoFilterModel::setSelectedTagIds(const QList<int> &ids)
         return;
     m_selected = next;
     m_selectedQuery = oql::fromTagSet(ids, m_matchAll);
+    updateNeedsFingerprints();
     invalidateRowFilter(/*coalesceBroad=*/true);
     emit selectedTagIdsChanged();
     emit countChanged();
@@ -187,6 +188,7 @@ void PhotoFilterModel::applyView(bool dedupe, int sortMode, bool sortAscending, 
     }
     if (!changed)
         return;
+    updateNeedsFingerprints();
     // One re-filter + re-sort against the final mode, rather than one per setter.
     invalidate();
     emit countChanged();
@@ -217,6 +219,7 @@ void PhotoFilterModel::refreshAlbumQuery()
     if (query == m_albumQuery)
         return;
     m_albumQuery = query;
+    updateNeedsFingerprints();
     invalidateRowFilter();
     emit countChanged();
 }
@@ -227,6 +230,7 @@ void PhotoFilterModel::setAdvancedQuery(const oql::Node &tree)
         return;
     m_advanced = tree;
     m_advancedActive = true;
+    updateNeedsFingerprints();
     invalidateRowFilter();
     emit countChanged();
 }
@@ -237,8 +241,16 @@ void PhotoFilterModel::clearAdvancedQuery()
         return;
     m_advancedActive = false;
     m_advanced = oql::Node();
+    updateNeedsFingerprints();
     invalidateRowFilter(/*coalesceBroad=*/true);
     emit countChanged();
+}
+
+void PhotoFilterModel::updateNeedsFingerprints()
+{
+    m_needsFingerprints = (m_albumMode && m_albumId > 0 && oql::usesSimilarity(m_albumQuery))
+        || (m_advancedActive && oql::usesSimilarity(m_advanced))
+        || (!m_selected.isEmpty() && oql::usesSimilarity(m_selectedQuery));
 }
 
 void PhotoFilterModel::setFolderRoots(const QStringList &roots)
@@ -427,6 +439,12 @@ bool PhotoFilterModel::filterAcceptsRow(int sourceRow, const QModelIndex &source
     // album-list level the grid is hidden, so show nothing unless a search is
     // active — then flatten to every photo that belongs to some album (mirroring
     // folder view's flattened search).
+    // A like: term needs the row's fingerprint set; read it once, only when
+    // some gate holds one (see updateNeedsFingerprints).
+    const fingerprint::Set *fingerprints = m_needsFingerprints
+        ? sourceModel()->data(idx, PhotoModel::FingerprintsRole).value<const fingerprint::Set *>()
+        : nullptr;
+
     if (m_albumMode) {
         const QVariantList raw = sourceModel()->data(idx, PhotoModel::TagIdsRole).toList();
         if (m_albumId > 0) {
@@ -434,7 +452,7 @@ bool PhotoFilterModel::filterAcceptsRow(int sourceRow, const QModelIndex &source
             tags.reserve(raw.size());
             for (const QVariant &v : raw)
                 tags.insert(v.toInt());
-            if (!oql::matches(m_albumQuery, tags, m_ctx))
+            if (!oql::matches(m_albumQuery, oql::PhotoFacts{tags, fingerprints}, m_ctx))
                 return false;
         } else {
             if (m_search.isEmpty())
@@ -455,9 +473,10 @@ bool PhotoFilterModel::filterAcceptsRow(int sourceRow, const QModelIndex &source
         tags.reserve(raw.size());
         for (const QVariant &v : raw)
             tags.insert(v.toInt());
-        if (!m_selected.isEmpty() && !oql::matches(m_selectedQuery, tags, m_ctx))
+        const oql::PhotoFacts facts{tags, fingerprints};
+        if (!m_selected.isEmpty() && !oql::matches(m_selectedQuery, facts, m_ctx))
             return false;
-        if (m_advancedActive && !oql::matches(m_advanced, tags, m_ctx))
+        if (m_advancedActive && !oql::matches(m_advanced, facts, m_ctx))
             return false;
     }
 

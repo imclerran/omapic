@@ -14,6 +14,7 @@
 #include <QVariantMap>
 #include <QVector>
 
+#include "fingerprint.h"
 #include "photo.h"
 #include "oql.h"
 #include "photofiltermodel.h"
@@ -64,6 +65,7 @@ private slots:
     void albumModeRefreshesWhenQueryChanges();
     void albumModeListLevelFlattenedSearch();
     void advancedQueryGateCombinesWithSelection();
+    void likeTermReachesEverySurface();
 
     // Misc ordering / combinations / bounds
     void folderFirstGroupsByFolder();
@@ -684,6 +686,89 @@ void TestPhotoFilterModel::advancedQueryGateCombinesWithSelection()
     QCOMPARE(proxyIds(), (QList<int>{2, 3, 4}));
     m_proxy->setSelectedTagIds({});
     QCOMPARE(proxyIds(), (QList<int>{1, 2, 3, 4}));
+}
+
+namespace {
+// A complete fingerprint set with the given full frame and centre-square
+// window; the other windows are fillers at least 32 bits from everything else
+// used here, so only the intended pairs are ever close.
+fingerprint::Set setOf(quint64 full, quint64 square)
+{
+    fingerprint::Set s;
+    s.count = fingerprint::kSetSize;
+    s.h[0] = full;
+    s.h[1] = 0xAAAAAAAAAAAAAAAAULL;
+    s.h[2] = square;
+    s.h[3] = 0x5555555555555555ULL;
+    s.h[4] = 0x3333333333333333ULL;
+    s.h[5] = 0xCCCCCCCCCCCCCCCCULL;
+    return s;
+}
+} // namespace
+
+void TestPhotoFilterModel::likeTermReachesEverySurface()
+{
+    const quint64 kFull = 0xF0F0F0F0F0F0F0F0ULL;   // the reference's full frame
+    const quint64 kSquare = 0x0F0F0F0F0F0F0F0FULL; // its centre square: 64 bits away
+    const quint64 kOther = 0x00FF00FF00FF00FFULL;  // 32 bits from both
+    const int tagged = 7;
+    Photo ref = makePhoto(1, QStringLiteral("/p/ref.jpg"), QStringLiteral("ref.jpg"), {tagged});
+    ref.fingerprints = setOf(kFull, kSquare);
+    Photo crop = makePhoto(2, QStringLiteral("/p/crop.jpg"), QStringLiteral("crop.jpg"), {tagged});
+    crop.fingerprints = setOf(kSquare, kOther); // the reference's square, as a full frame
+    Photo copy = makePhoto(3, QStringLiteral("/p/copy.jpg"), QStringLiteral("copy.jpg"));
+    copy.fingerprints = setOf(kFull, kSquare);
+    Photo other = makePhoto(4, QStringLiteral("/p/other.jpg"), QStringLiteral("other.jpg"), {tagged});
+    other.fingerprints = setOf(kOther, kOther);
+    Photo pending = makePhoto(5, QStringLiteral("/p/pending.jpg"), QStringLiteral("pending.jpg"), {tagged});
+    m_source->setPhotos({ref, crop, copy, other, pending});
+
+    const QString hash = QStringLiteral("3fa9c2d1e0aa1111");
+    const oql::Node close = oql::Node::similar(ref.fingerprints, fingerprint::Tier::Close, hash, ref.fileName);
+    const oql::Node near = oql::Node::similar(ref.fingerprints, fingerprint::Tier::Near, hash, ref.fileName);
+
+    // Name order throughout: copy (3), crop (2), other (4), pending (5), ref (1).
+    m_proxy->applyView(false, PhotoFilterModel::SortByName, true, false, QString(), false, 0);
+
+    // The Advanced gate: close reaches the crop through the window rule, near
+    // compares full frames only. The pending photo never matches.
+    m_proxy->setAdvancedQuery(close);
+    QCOMPARE(proxyIds(), (QList<int>{3, 2, 1}));
+    m_proxy->setAdvancedQuery(near);
+    QCOMPARE(proxyIds(), (QList<int>{3, 1}));
+    m_proxy->setAdvancedQuery(oql::Node::notOf(near));
+    QCOMPARE(proxyIds(), (QList<int>{2, 4, 5}));
+    // Combined with the sidebar selection.
+    m_proxy->setAdvancedQuery(close);
+    m_proxy->setSelectedTagIds({tagged});
+    QCOMPARE(proxyIds(), (QList<int>{2, 1}));
+    m_proxy->setSelectedTagIds({});
+    m_proxy->clearAdvancedQuery();
+    QCOMPARE(m_proxy->count(), 5);
+
+    // The album gate: a smart album whose query is the like term.
+    m_proxy->setAlbumQueryResolver([&](int id) -> oql::Node {
+        if (id == 1001) return close;
+        if (id == 1002) return oql::Node::andOf({oql::Node::tag(tagged), near});
+        return oql::Node::album(id);
+    });
+    m_proxy->applyView(false, PhotoFilterModel::SortByName, true, false, QString(), /*albumMode=*/true, 1001);
+    QCOMPARE(proxyIds(), (QList<int>{3, 2, 1}));
+    m_proxy->applyView(false, PhotoFilterModel::SortByName, true, false, QString(), true, 1002);
+    QCOMPARE(proxyIds(), QList<int>{1});
+    // With the sidebar selection on top of the album gate.
+    m_proxy->applyView(false, PhotoFilterModel::SortByName, true, false, QString(), true, 1001);
+    m_proxy->setSelectedTagIds({tagged});
+    QCOMPARE(proxyIds(), (QList<int>{2, 1}));
+    m_proxy->setSelectedTagIds({});
+
+    // A reference the pass has not reached matches nothing, negated everything.
+    const oql::Node blank = oql::Node::similar(fingerprint::Set(), fingerprint::Tier::Loose, hash, ref.fileName);
+    m_proxy->applyView(false, PhotoFilterModel::SortByName, true, false, QString(), false, 0);
+    m_proxy->setAdvancedQuery(blank);
+    QCOMPARE(m_proxy->count(), 0);
+    m_proxy->setAdvancedQuery(oql::Node::notOf(blank));
+    QCOMPARE(m_proxy->count(), 5);
 }
 
 // --- Misc ordering / combinations / bounds ----------------------------------

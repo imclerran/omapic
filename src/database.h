@@ -164,11 +164,13 @@ public:
     // distinct hash (duplicates collapse), ordered by hash, at most `limit`.
     struct PhotoRefRow {
         QString hash;     // the stored content hash, "s1:" prefix included
-        QString fileName; // the first copy's file name, for display only
+        QString path;     // the first copy's path (its fingerprints are the ones read)
+        QString fileName; // that copy's file name, for display
         fingerprint::Set set;
     };
     QVector<PhotoRefRow> photosByHashPrefix(const QString &hexPrefix, int limit);
     bool photoByHash(const QString &hash, PhotoRefRow &out);       // exact stored hash
+    QString photoHashForPath(const QString &path);                 // "" when the path is not a library photo
     // The shortest prefix of the hash's hex part, at least minLen long, that no
     // other stored hash shares; the whole hex part when none is shorter.
     QString uniqueHashPrefix(const QString &hash, int minLen);
@@ -511,4 +513,18 @@ private:
     int m_autoTagIds[5] = {-1, -1, -1, -1, -1}; // indexed by autotags::Kind
     QSet<int> m_autoTagIdSet; // the valid m_autoTagIds, for cheap isAutoTag() in bulk paths
     bool m_schemaTooNew = false; // set by open() when the library is from a newer build
+};
+
+// The app's vocabulary: the name tables filled once (fillVocabulary), photo
+// lookups for like: answered live by range queries on the photo table, never
+// by copying it. Cheap to build per parse; holds the Database by reference.
+class DbVocabulary : public oql::MapVocabulary {
+public:
+    explicit DbVocabulary(Database &db);
+    oql::PhotoLookup resolvePhotoPrefix(const QString &hexPrefix) const override;
+    bool photoByHash(const QString &contentHash, oql::PhotoEntry &out) const override;
+    QString uniquePrefix(const QString &contentHash, int minLen) const override;
+
+protected:
+    Database &m_db;
 };

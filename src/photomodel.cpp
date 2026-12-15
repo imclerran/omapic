@@ -98,6 +98,10 @@ QVariant PhotoModel::data(const QModelIndex &index, int role) const
         return p.autoTagNames;
     case OrientationRole:
         return autotags::orientationName(p.autoTagNames);
+    case FingerprintsRole:
+        // A pointer into m_photos, valid until the next model change; the
+        // filter reads it within one filterAcceptsRow call.
+        return QVariant::fromValue<const fingerprint::Set *>(&p.fingerprints);
     default:
         return {};
     }

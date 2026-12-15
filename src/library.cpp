@@ -20,9 +20,13 @@
 #include <QStandardPaths>
 
 #include <algorithm>
+#include <optional>
 
 #include "autotags.h"
 #include "libraryworker.h"
+#include "oqlsyntax.h"
+#include "perceptualhash.h"
+#include "thumbcache.h"
 #include "photometadata.h"
 
 namespace {
@@ -754,7 +758,7 @@ QStringList Library::albumSlideshowSources(const QVariantList &albumIds,
     for (const Photo &p : m_photos->photos()) {
         bool inAlbum = false;
         for (const oql::Node &q : queries)
-            if (oql::matches(q, p.tagIds, m_evalContext)) { inAlbum = true; break; }
+            if (oql::matches(q, oql::PhotoFacts{p.tagIds, &p.fingerprints}, m_evalContext)) { inAlbum = true; break; }
         if (inAlbum && !seen.contains(p.id)) {
             seen.insert(p.id);
             members.append(&p);
@@ -1373,16 +1377,16 @@ QVariantList Library::albumTiles(bool narrowed) const
     for (const Photo &p : m_photos->photos()) {
         if (!smart.isEmpty())
             activeTagIds.unite(p.tagIds);
-        if (filtering && !oql::matches(selQuery, p.tagIds, m_evalContext))
+        if (filtering && !oql::matches(selQuery, oql::PhotoFacts{p.tagIds, &p.fingerprints}, m_evalContext))
             continue;
-        if (advanced && !oql::matches(advQuery, p.tagIds, m_evalContext))
+        if (advanced && !oql::matches(advQuery, oql::PhotoFacts{p.tagIds, &p.fingerprints}, m_evalContext))
             continue;
         for (const AlbumInfo &a : metas)
             if (p.tagIds.contains(a.id))
                 tally(a.id, p);
         for (const SmartAlbumInfo &sa : smart) {
             const auto tree = m_smartTrees.constFind(sa.id);
-            if (tree != m_smartTrees.constEnd() && oql::matches(tree.value(), p.tagIds, m_evalContext))
+            if (tree != m_smartTrees.constEnd() && oql::matches(tree.value(), oql::PhotoFacts{p.tagIds, &p.fingerprints}, m_evalContext))
                 tally(kSmartAlbumIdBase + sa.id, p);
         }
     }
@@ -1434,8 +1438,7 @@ QVariantList Library::albumTiles(bool narrowed) const
                 return false;
         return true;
     };
-    oql::MapVocabulary vocab;
-    bool vocabLoaded = false;
+    std::optional<DbVocabulary> vocab; // built only when a smart album is listed
     for (const SmartAlbumInfo &sa : smart) {
         const Acc x = acc.value(kSmartAlbumIdBase + sa.id);
         if (x.count == 0)
@@ -1443,10 +1446,8 @@ QVariantList Library::albumTiles(bool narrowed) const
         const auto tree = m_smartTrees.constFind(sa.id);
         if (tree == m_smartTrees.constEnd() || !namesOnlyActive(tree.value()))
             continue;
-        if (!vocabLoaded) {
-            m_db.fillVocabulary(vocab);
-            vocabLoaded = true;
-        }
+        if (!vocab)
+            vocab.emplace(m_db);
         out.append(QVariantMap{
             {QStringLiteral("type"), QStringLiteral("album")},
             {QStringLiteral("id"), kSmartAlbumIdBase + sa.id},
@@ -1455,7 +1456,7 @@ QVariantList Library::albumTiles(bool narrowed) const
             {QStringLiteral("smart"), true},
             {QStringLiteral("count"), x.count},
             {QStringLiteral("thumbs"), x.thumbs},
-            {QStringLiteral("query"), oql::format(sa.query, vocab)},
+            {QStringLiteral("query"), oql::format(sa.query, *vocab)},
         });
     }
     return out;
@@ -1582,11 +1583,9 @@ oql::Node Library::albumTree(int albumId) const
     return oql::Node::andOf({});
 }
 
-oql::MapVocabulary Library::vocabulary() const
+DbVocabulary Library::vocabulary() const
 {
-    oql::MapVocabulary vocab;
-    m_db.fillVocabulary(vocab);
-    return vocab;
+    return DbVocabulary(m_db);
 }
 
 void Library::rebuildQueryState()
@@ -1619,14 +1618,14 @@ QList<int> Library::advancedScopeIds() const
     if (m_advancedText.isEmpty())
         return ids;
     for (const Photo &p : m_photos->photos())
-        if (oql::matches(m_advancedTree, p.tagIds, m_evalContext))
+        if (oql::matches(m_advancedTree, oql::PhotoFacts{p.tagIds, &p.fingerprints}, m_evalContext))
             ids.append(p.id);
     return ids;
 }
 
 QString Library::setAdvancedQuery(const QString &text)
 {
-    const oql::MapVocabulary vocab = vocabulary();
+    const DbVocabulary vocab = vocabulary();
     const oql::ParseResult r = oql::parse(text, vocab);
     if (!r.ok())
         return r.error.message;
@@ -1654,6 +1653,28 @@ void Library::clearAdvancedQuery()
     refreshTags(); // back to the unscoped sidebar; emits albumsChanged
 }
 
+QString Library::findSimilar(int photoId)
+{
+    const Photo p = m_photos->photoById(photoId);
+    if (p.id < 0)
+        return tr("That photo is no longer in the library");
+    const QString hash = m_db.photoHash(photoId);
+    if (hash.isEmpty())
+        return tr("%1 is still being imported").arg(p.fileName);
+    if (m_db.photoFingerprints(photoId).isNull()) {
+        // The pass has not reached this photo (or found it unreadable): the
+        // parser reads the reference set from the row, so write it now.
+        const QImage image = perceptualhash::decodeForFingerprint(p.path, p.isVideo, thumbcache::defaultDir());
+        const fingerprint::Set set = perceptualhash::hashSet(image);
+        if (set.isNull())
+            return tr("Could not read %1").arg(p.fileName);
+        m_db.setPhotoFingerprints(photoId, set);
+        m_photos->setPhotos(m_db.loadPhotos()); // the row must carry its set to match itself
+    }
+    return setAdvancedQuery(oql::syntax::kLikeKey + QLatin1Char(':')
+                            + m_db.uniqueHashPrefix(hash, oql::syntax::kLikeFormatPrefix));
+}
+
 QVariantMap Library::smartAlbum(int albumId) const
 {
     const SmartAlbumInfo sa = m_db.smartAlbum(albumId - kSmartAlbumIdBase);
@@ -1675,7 +1696,7 @@ QVariantMap Library::smartAlbum(int albumId) const
 
 QVariantMap Library::parseQuery(const QString &text) const
 {
-    const oql::MapVocabulary vocab = vocabulary();
+    const DbVocabulary vocab = vocabulary();
     const oql::ParseResult r = oql::parse(text, vocab);
     if (!r.ok()) {
         return QVariantMap{
@@ -1707,7 +1728,7 @@ QVariantMap Library::parseQuery(const QString &text) const
 
 QVariantList Library::tokenizeQuery(const QString &text) const
 {
-    const oql::MapVocabulary vocab = vocabulary();
+    const DbVocabulary vocab = vocabulary();
     QHash<int, TagInfo> infos;
     for (const TagInfo &t : m_db.loadTags())
         infos.insert(t.id, t);
@@ -1723,6 +1744,11 @@ QVariantList Library::tokenizeQuery(const QString &text) const
             {QStringLiteral("colorSlot"), -1},
             {QStringLiteral("categoryName"), QString()},
             {QStringLiteral("kind"), QString()},
+            // like: only (see below); present on every token so QML never reads undefined.
+            {QStringLiteral("tier"), QString()},
+            {QStringLiteral("contentHash"), QString()},
+            {QStringLiteral("thumbPath"), QString()},
+            {QStringLiteral("pending"), false},
         };
         switch (t.kind) {
         case oql::Token::Tag: {
@@ -1740,6 +1766,16 @@ QVariantList Library::tokenizeQuery(const QString &text) const
                                              : t.nameKind == oql::NameKind::SmartAlbum ? QStringLiteral("smart")
                                              : t.nameKind == oql::NameKind::Category ? QStringLiteral("category")
                                              : QString());
+            if (t.name == oql::syntax::kLikeKey) {
+                // The chip shows the tier, a thumbnail of the referenced photo
+                // (none for a # literal or a photo since removed) and a pending mark.
+                m.insert(QStringLiteral("tier"), fingerprint::tierName(t.tier));
+                m.insert(QStringLiteral("contentHash"), t.contentHash);
+                m.insert(QStringLiteral("pending"), t.pending);
+                Database::PhotoRefRow row;
+                if (!t.contentHash.isEmpty() && m_db.photoByHash(t.contentHash, row))
+                    m.insert(QStringLiteral("thumbPath"), row.path);
+            }
             break;
         case oql::Token::Open: m.insert(QStringLiteral("type"), QStringLiteral("open")); break;
         case oql::Token::Close: m.insert(QStringLiteral("type"), QStringLiteral("close")); break;
@@ -1763,7 +1799,7 @@ int Library::queryMatchCount(const QString &text) const
     });
     int n = 0;
     for (const Photo &p : m_photos->photos())
-        if (!p.isDuplicate && oql::matches(tree, p.tagIds, m_evalContext))
+        if (!p.isDuplicate && oql::matches(tree, oql::PhotoFacts{p.tagIds, &p.fingerprints}, m_evalContext))
             ++n;
     return n;
 }
@@ -1795,7 +1831,7 @@ QString Library::formatTagQuery(const QVariantList &tagIds, bool matchAll) const
         ids.append(v.toInt());
     if (ids.isEmpty())
         return {};
-    const oql::MapVocabulary vocab = vocabulary();
+    const DbVocabulary vocab = vocabulary();
     return oql::format(oql::fromTagSet(ids, matchAll, &vocab), vocab);
 }
 
@@ -2224,9 +2260,9 @@ QList<int> Library::tagScopeIds(bool *scoped) const
         return ids;
     const oql::Node albumQuery = album ? albumTree(m_tagAlbumScope) : oql::Node();
     for (const Photo &p : m_photos->photos()) {
-        if (advanced && !oql::matches(m_advancedTree, p.tagIds, m_evalContext))
+        if (advanced && !oql::matches(m_advancedTree, oql::PhotoFacts{p.tagIds, &p.fingerprints}, m_evalContext))
             continue;
-        if (album && !oql::matches(albumQuery, p.tagIds, m_evalContext))
+        if (album && !oql::matches(albumQuery, oql::PhotoFacts{p.tagIds, &p.fingerprints}, m_evalContext))
             continue;
         ids.append(p.id);
     }

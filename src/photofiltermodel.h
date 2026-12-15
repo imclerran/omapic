@@ -114,6 +114,7 @@ public:
     void setAdvancedQuery(const oql::Node &tree);
     void clearAdvancedQuery();
     bool hasAdvancedQuery() const { return m_advancedActive; }
+    bool needsFingerprints() const { return m_needsFingerprints; }
 
     // The registered folder roots, used to tell orphan photos (shown at the
     // folder-view root) from foldered ones. Set by Library; not a QML property.
@@ -166,6 +167,8 @@ protected:
     bool lessThan(const QModelIndex &left, const QModelIndex &right) const override;
 
 private:
+    // Recompute m_needsFingerprints from the gates currently in force.
+    void updateNeedsFingerprints();
     // Re-run the row filter. A change is announced row by row (rowsRemoved /
     // rowsInserted per contiguous range), which keeps the views in place. A
     // sweeping change — a search that hides every other photo, a tag that
@@ -208,6 +211,9 @@ private:
     oql::Node m_advanced;       // the free query gate (valid when m_advancedActive)
     bool m_advancedActive = false;
     oql::EvalContext m_ctx;
+    // True while some active gate holds a like: term, so filterAcceptsRow reads
+    // the fingerprint role; a query without one never touches it.
+    bool m_needsFingerprints = false;
     QStringList m_folderRoots;
     QSet<int> m_albumTagIds;    // every album tag id (for the flattened album search)
     QCollator m_collator;

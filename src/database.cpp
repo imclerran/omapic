@@ -4,6 +4,8 @@
 
 #include "database.h"
 
+#include "oqlsyntax.h"
+
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -1020,8 +1022,8 @@ QVector<Database::PhotoRefRow> Database::photosByHashPrefix(const QString &hexPr
             break;
         PhotoRefRow row;
         row.hash = hash;
-        const QString path = q.value(1).toString();
-        row.fileName = path.mid(path.lastIndexOf(QLatin1Char('/')) + 1);
+        row.path = q.value(1).toString();
+        row.fileName = row.path.mid(row.path.lastIndexOf(QLatin1Char('/')) + 1);
         row.set = readSet(q.value(2), q.value(3));
         rows.append(row);
     }
@@ -1040,10 +1042,19 @@ bool Database::photoByHash(const QString &hash, PhotoRefRow &out)
     if (!q.next())
         return false;
     out.hash = hash;
-    const QString path = q.value(0).toString();
-    out.fileName = path.mid(path.lastIndexOf(QLatin1Char('/')) + 1);
+    out.path = q.value(0).toString();
+    out.fileName = out.path.mid(out.path.lastIndexOf(QLatin1Char('/')) + 1);
     out.set = readSet(q.value(1), q.value(2));
     return true;
+}
+
+QString Database::photoHashForPath(const QString &path)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT hash FROM photos WHERE path = ?"));
+    q.addBindValue(path);
+    q.exec();
+    return q.next() ? q.value(0).toString() : QString();
 }
 
 QString Database::uniqueHashPrefix(const QString &hash, int minLen)
@@ -3375,4 +3386,58 @@ void Database::setTagCategory(int tagId, int categoryId)
     q.addBindValue(categoryId < 0 ? QVariant(QMetaType(QMetaType::Int)) : QVariant(categoryId));
     q.addBindValue(tagId);
     q.exec();
+}
+
+// --- DbVocabulary -------------------------------------------------------------
+
+namespace {
+oql::PhotoEntry entryOf(const Database::PhotoRefRow &row)
+{
+    oql::PhotoEntry e;
+    e.contentHash = row.hash;
+    e.name = row.fileName;
+    e.set = row.set;
+    return e;
+}
+} // namespace
+
+DbVocabulary::DbVocabulary(Database &db)
+    : m_db(db)
+{
+    m_db.fillVocabulary(*this);
+}
+
+oql::PhotoLookup DbVocabulary::resolvePhotoPrefix(const QString &hexPrefix) const
+{
+    oql::PhotoLookup out;
+    if (hexPrefix.isEmpty())
+        return out;
+    // Two rows are enough to tell unique from ambiguous; the candidates shown
+    // for an ambiguous prefix are capped so the message stays readable.
+    const QVector<Database::PhotoRefRow> rows = m_db.photosByHashPrefix(hexPrefix, 6);
+    if (rows.isEmpty())
+        return out;
+    if (rows.size() == 1) {
+        out.status = oql::PhotoLookup::Unique;
+        out.photo = entryOf(rows.first());
+        return out;
+    }
+    out.status = oql::PhotoLookup::Ambiguous;
+    for (const Database::PhotoRefRow &row : rows)
+        out.candidates.append(m_db.uniqueHashPrefix(row.hash, oql::syntax::kLikeFormatPrefix));
+    return out;
+}
+
+bool DbVocabulary::photoByHash(const QString &contentHash, oql::PhotoEntry &out) const
+{
+    Database::PhotoRefRow row;
+    if (!m_db.photoByHash(contentHash, row))
+        return false;
+    out = entryOf(row);
+    return true;
+}
+
+QString DbVocabulary::uniquePrefix(const QString &contentHash, int minLen) const
+{
+    return m_db.uniqueHashPrefix(contentHash, minLen);
 }

@@ -130,6 +130,10 @@ public:
     // error. clearAdvancedQuery lifts it.
     Q_INVOKABLE QString setAdvancedQuery(const QString &text);
     Q_INVOKABLE void clearAdvancedQuery();
+    // "Find similar…": apply `like:<prefix>` for the photo, at the default tier,
+    // as the Advanced query. A photo the fingerprint pass has not reached yet
+    // is fingerprinted on the spot. Returns an error message, empty on success.
+    Q_INVOKABLE QString findSimilar(int photoId);
 
     Q_INVOKABLE void importDirectory(const QUrl &dir);
     Q_INVOKABLE void removeFolder(int folderId);
@@ -441,7 +445,7 @@ private:
     // for anything else.
     oql::Node albumTree(int albumId) const;
     // A fresh vocabulary over the library's current names.
-    oql::MapVocabulary vocabulary() const;
+    DbVocabulary vocabulary() const;
     // Ref-counted so overlapping worker jobs (e.g. a bulk tag started mid-import)
     // don't fight over one busy flag: the indicator stays up until every job has
     // called its matching endBusy. Pass the same `modal` to endBusy as to beginBusy.
