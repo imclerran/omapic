@@ -1824,6 +1824,36 @@ QVariantMap Library::queryVocabulary() const
     return QVariantMap{{QStringLiteral("albums"), albums}, {QStringLiteral("categories"), categories}};
 }
 
+QVariantList Library::similarityTiers() const
+{
+    QVariantList out;
+    for (fingerprint::Tier t : fingerprint::allTiers())
+        out.append(QVariantMap{{QStringLiteral("name"), fingerprint::tierName(t)},
+                               {QStringLiteral("detail"), fingerprint::tierDetail(t)}});
+    return out;
+}
+
+QVariantList Library::similarCandidates(const QVariantList &photoIds) const
+{
+    QVariantList out;
+    for (const QVariant &v : photoIds) {
+        if (out.size() >= 5)
+            break;
+        const Photo p = m_photos->photoById(v.toInt());
+        if (p.id < 0)
+            continue;
+        const QString hash = m_db.photoHash(p.id);
+        if (hash.isEmpty())
+            continue;
+        out.append(QVariantMap{
+            {QStringLiteral("prefix"), m_db.uniqueHashPrefix(hash, oql::syntax::kLikeFormatPrefix)},
+            {QStringLiteral("name"), p.fileName},
+            {QStringLiteral("thumbPath"), p.path},
+        });
+    }
+    return out;
+}
+
 QString Library::formatTagQuery(const QVariantList &tagIds, bool matchAll) const
 {
     QList<int> ids;

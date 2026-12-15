@@ -31,6 +31,9 @@ Item {
     property var tags: []         // [{name, colorSlot, categoryName}]
     property var aliases: []
     property var implications: []
+    // The gallery's current selection as like: candidates, [{prefix, name,
+    // thumbPath}], offered after a bare "like:"; bound by the host (Main.qml).
+    property var similarCandidates: []
 
     // --- the token list and everything derived from it ---
     // Each token: {type: tag|pred|open|close|or|bad, negated, name, id, kind,
@@ -58,6 +61,9 @@ Item {
     // The query text to save: the canonical reading when it parses, else what is there.
     readonly property string text: rawMode ? rawText : (valid ? parsed.canonical : serialized)
     readonly property string errorMessage: valid || empty ? "" : (parsed.message || "")
+    // The like: tier popover (see tierPopup below).
+    readonly property bool tierPopupOpen: tierPopup.visible
+    readonly property int tierPopupIndex: tierPopup.tokenIndex
 
     // Enter on an empty field with nothing selected: the host's "accept".
     signal submitted()
@@ -105,7 +111,18 @@ Item {
     function fromToken(t) {
         return { type: t.type, negated: t.negated === true, name: t.name, id: t.id, kind: t.kind || "",
                  value: t.value || "", colorSlot: t.colorSlot === undefined ? -1 : t.colorSlot,
-                 categoryName: t.categoryName || "" }
+                 categoryName: t.categoryName || "",
+                 // like: only
+                 tier: t.tier || "", contentHash: t.contentHash || "", thumbPath: t.thumbPath || "",
+                 pending: t.pending === true }
+    }
+    function isLike(t) { return t.type === "pred" && t.name === "like" }
+    // A like: token's text: the reference as typed (a hash prefix or # literal
+    // bare, anything else quoted) and its tier, always written so the chip and
+    // the text agree; the canonical text drops a default @near.
+    function likeText(t) {
+        const bare = /^(#?[0-9a-f]+)$/.test(t.value)
+        return "like:" + (bare ? t.value : "\"" + t.value + "\"") + (t.tier ? "@" + t.tier : "")
     }
 
     // --- serialization (always-quoted names, so the text is unambiguous) ---
@@ -113,7 +130,7 @@ Item {
         const neg = t.negated ? "-" : ""
         switch (t.type) {
         case "tag": return neg + "\"" + t.name + "\""
-        case "pred": return neg + t.name + ":" + (t.name === "is" ? t.value : "\"" + t.value + "\"")
+        case "pred": return neg + (isLike(t) ? likeText(t) : t.name + ":" + (t.name === "is" ? t.value : "\"" + t.value + "\""))
         case "open": return neg + "("
         case "close": return ")"
         case "or": return "|"
@@ -123,7 +140,7 @@ Item {
     function chipLabel(t) {
         switch (t.type) {
         case "tag": return t.name
-        case "pred": return t.name + ":" + t.value
+        case "pred": return isLike(t) ? likeText(t) : t.name + ":" + t.value
         case "open": return "("
         case "close": return ")"
         case "or": return "|"
@@ -248,11 +265,56 @@ Item {
         }
         root.tokens = next
     }
+    // --- the like: tier popover ---
+    // The chip item showing token i (the Repeaters split at the cursor).
+    function chipItemFor(i) {
+        return i < root.cursor ? beforeCursor.itemAt(i) : afterCursor.itemAt(i - root.cursor)
+    }
+    function openTierPopup(i) {
+        const t = root.tokens[i]
+        if (!t || !isLike(t)) return
+        const item = chipItemFor(i)
+        if (!item) return
+        tierPopup.tokenIndex = i
+        tierPopup.hoverTier = ""
+        const pos = item.mapToItem(root, 0, item.height + 4)
+        tierPopup.x = Math.max(0, Math.min(pos.x, root.width - tierPopup.implicitWidth))
+        tierPopup.y = pos.y
+        tierPopup.open()
+    }
+    // Set the tier of token i (the popover's or the @-row's target).
+    function setTier(i, name) {
+        if (i < 0 || i >= root.tokens.length || !isLike(root.tokens[i])) return
+        const next = root.tokens.slice()
+        next[i] = Object.assign({}, next[i], { tier: name })
+        root.tokens = next
+    }
+    function chooseTier(name) {
+        setTier(tierPopup.tokenIndex, name)
+        tierPopup.close()
+        input.focusInput()
+    }
+    // The live count for the popover's chip at `tier`: the whole query with
+    // that one chip's tier swapped; "" while the reference has no fingerprint.
+    function tierCountText(i, tier) {
+        const t = root.tokens[i]
+        if (!t || !root.library) return ""
+        if (t.pending) return qsTr("reference has no fingerprint yet")
+        let s = ""
+        for (let k = 0; k < root.tokens.length; ++k) {
+            if (k > 0) s += " "
+            s += serializeToken(k === i ? Object.assign({}, t, { tier: tier }) : root.tokens[k])
+        }
+        const n = root.library.queryMatchCount(s)
+        if (n < 0) return ""
+        return (n === 1 ? qsTr("%1 photo matches") : qsTr("%1 photos match")).arg(n)
+    }
     // Turn one chip back into editable text in the field.
     function editToken(i) {
         const t = root.tokens[i]
         root.pendingNegate = t.negated === true
-        const txt = t.type === "pred" ? t.name + ":" + t.value : (t.type === "tag" || t.type === "bad" ? t.name : chipLabel(t))
+        const txt = t.type === "pred" ? (isLike(t) ? likeText(t) : t.name + ":" + t.value)
+                  : (t.type === "tag" || t.type === "bad" ? t.name : chipLabel(t))
         removeRange(i, i)
         root.cursor = i
         input.text = txt
@@ -356,15 +418,43 @@ Item {
         { kind: "predicate", name: "is:square", detail: qsTr("about 1:1") },
         { kind: "predicate", name: "album:", detail: qsTr("in an album…") },
         { kind: "predicate", name: "cat:", detail: qsTr("has a tag of a category…") },
+        { kind: "predicate", name: "like:", detail: qsTr("looks like a photo…") },
     ]
     function predicatePrefix(t) {
-        const m = t.trim().match(/^(album|cat):(.*)$/i)
+        const m = t.trim().match(/^(album|cat|like):(.*)$/i)
         return m ? { key: m[1].toLowerCase(), rest: m[2] } : null
+    }
+    // The tier rows offered when "@" is typed right after a like: chip.
+    function tierRows() {
+        const rows = []
+        const tiers = root.library && root.library.similarityTiers ? root.library.similarityTiers() : []
+        for (let i = 0; i < tiers.length; ++i)
+            rows.push({ kind: "tier", name: "@" + tiers[i].name, detail: tiers[i].detail, tier: tiers[i].name })
+        return rows
     }
     function extraRows(text, q) {
         const rows = []
         const t = text.trim()
         const pre = predicatePrefix(t)
+        if (pre && pre.key === "like") {
+            // A value is resolved on Tab/Enter like any token (a prefix, a #
+            // literal); with none yet, the gallery's selection or a hint.
+            if (pre.rest.trim() !== "") return rows
+            const cands = root.similarCandidates || []
+            for (let i = 0; i < cands.length && i < 5; ++i)
+                rows.push({ kind: "photo", name: cands[i].name, detail: "like:" + cands[i].prefix,
+                            prefix: cands[i].prefix, thumbPath: cands[i].thumbPath || "" })
+            if (rows.length === 0)
+                rows.push({ kind: "hint", name: qsTr("Right-click a photo and choose Find similar…"), detail: "" })
+            return rows
+        }
+        if (t.startsWith("@") && !root.hasSelection && root.cursor > 0 && isLike(root.tokens[root.cursor - 1])) {
+            const want = t.slice(1).toLowerCase()
+            const all = tierRows()
+            for (let i = 0; i < all.length; ++i)
+                if (all[i].tier.indexOf(want) === 0) rows.push(all[i])
+            return rows
+        }
         if (pre) {
             const rest = TextMatch.fold(pre.rest.trim())
             const list = pre.key === "album" ? root.vocab.albums : root.vocab.categories
@@ -423,6 +513,15 @@ Item {
             break
         case "category":
             commitChip({ type: "pred", name: "cat", value: row.name, kind: "category", colorSlot: row.colorSlot })
+            break
+        case "photo": // a gallery selection row: resolve like:<prefix> as typed text
+            commitText("like:" + row.prefix)
+            break
+        case "hint": // informative only; the text stays
+            break
+        case "tier":
+            setTier(root.cursor - 1, row.tier)
+            input.clear()
             break
         case "split": {
             const list = []
@@ -492,6 +591,11 @@ Item {
             return
         }
         if (event.text === "-" && root.hasSelection) { toggleNegateSelection(); event.accepted = true; return }
+        if (event.text === "@" && empty && root.hasSelection && root.selStart === root.selEnd && isLike(root.tokens[root.selStart])) {
+            openTierPopup(root.selStart)
+            event.accepted = true
+            return
+        }
         if (event.text === "|") {
             if (!empty) commitText(input.text)
             if (input.text.length === 0) insertOr()
@@ -599,6 +703,7 @@ Item {
 
                 component Chip: Rectangle {
                     id: chip
+                    objectName: "chip"
                     required property var tok
                     required property int tokenIndex
                     readonly property bool selected: root.isSelected(tokenIndex)
@@ -607,9 +712,12 @@ Item {
                     readonly property bool unmatchedParen: bracket && root.unmatched.indexOf(tokenIndex) !== -1
                     readonly property bool isTag: tok.type === "tag"
                     readonly property bool categorized: isTag && tok.colorSlot >= 0
+                    // A like: chip reads like its text, then a 16 px thumbnail of
+                    // the reference trails the label: 7 + label + 4 + 16 + 6.
+                    readonly property bool like: root.isLike(tok)
                     readonly property color tint: tok.colorSlot >= 0 ? root.colorFor(tok.colorSlot) : sys.mid
                     height: 24
-                    width: label.implicitWidth + (bracket || tok.type === "or" ? 10 : 14)
+                    width: label.implicitWidth + (bracket || tok.type === "or" ? 10 : like ? 33 : 14)
                     radius: bracket || tok.type === "or" ? 3 : height / 2
                     color: selected ? sys.highlight
                          : bracket || tok.type === "or" ? "transparent"
@@ -620,7 +728,11 @@ Item {
 
                     Label {
                         id: label
-                        anchors.centerIn: parent
+                        objectName: "chipLabel"
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.horizontalCenter: chip.like ? undefined : parent.horizontalCenter
+                        anchors.left: chip.like ? parent.left : undefined
+                        anchors.leftMargin: 7
                         text: (chip.tok.negated ? "−" : "") + root.chipLabel(chip.tok)
                         font.pixelSize: chip.bracket || chip.tok.type === "or" ? 16 : 12
                         font.bold: chip.bracket || chip.tok.type === "or"
@@ -641,12 +753,70 @@ Item {
                         visible: chip.unmatchedParen
                         color: "#e06c75"
                     }
+                    // The reference thumbnail, centre-cropped as the grid crops; a
+                    // generic glyph for a # literal or a photo since removed.
+                    Rectangle {
+                        id: likeThumb
+                        objectName: "likeThumb"
+                        visible: chip.like
+                        width: 16
+                        height: 16
+                        radius: 2
+                        anchors.right: parent.right
+                        anchors.rightMargin: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: chip.selected ? Qt.alpha(sys.highlightedText, 0.25) : sys.mid
+                        clip: true
+                        readonly property url source: chip.like && chip.tok.thumbPath
+                            ? "image://thumbs/64/" + encodeURIComponent(chip.tok.thumbPath) : ""
+                        Image {
+                            anchors.fill: parent
+                            source: likeThumb.source
+                            fillMode: Image.PreserveAspectCrop
+                            asynchronous: true
+                            cache: true
+                            visible: status === Image.Ready
+                        }
+                        Label {
+                            anchors.centerIn: parent
+                            visible: likeThumb.source == ""
+                            text: "▣"
+                            font.pixelSize: 10
+                            color: chip.selected ? sys.highlightedText : sys.text
+                            opacity: 0.7
+                        }
+                    }
                     HoverHandler { id: chipHover }
-                    ToolTip.visible: chipHover.hovered && (chip.invalid || chip.unmatchedParen || (chip.isTag && chip.tok.categoryName !== ""))
+                    ToolTip.visible: chipHover.hovered && !chip.like && (chip.invalid || chip.unmatchedParen || (chip.isTag && chip.tok.categoryName !== ""))
                     ToolTip.delay: 400
                     ToolTip.text: chip.tok.type === "bad" ? qsTr("Unknown name")
                                 : chip.unmatchedParen ? qsTr("Unmatched parenthesis")
                                 : chip.invalid ? (root.parsed.message || "") : (chip.tok.categoryName || "")
+                    // A like: chip's hover shows the reference larger, with its name.
+                    ToolTip {
+                        visible: chip.like && chipHover.hovered && !tierPopup.visible
+                        delay: 400
+                        padding: 6
+                        contentItem: Column {
+                            spacing: 4
+                            Image {
+                                visible: likeThumb.source != ""
+                                width: 128
+                                height: 128
+                                source: likeThumb.source != "" ? "image://thumbs/256/" + encodeURIComponent(chip.tok.thumbPath) : ""
+                                fillMode: Image.PreserveAspectFit
+                                asynchronous: true
+                            }
+                            Label {
+                                font.pixelSize: 12
+                                text: chip.invalid ? (root.parsed.message || qsTr("Unknown photo"))
+                                    : chip.tok.pending ? qsTr("%1 — no fingerprint yet").arg(chip.tok.thumbPath.split("/").pop())
+                                    : chip.tok.thumbPath ? chip.tok.thumbPath.split("/").pop()
+                                    : chip.tok.contentHash ? qsTr("The photo is no longer in the library")
+                                    : qsTr("A fingerprint literal")
+                            }
+                        }
+                    }
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
@@ -656,9 +826,17 @@ Item {
                                 root.anchor = a
                                 root.selectRange(a, chip.tokenIndex)
                             } else {
+                                // A second click on an already selected like: chip
+                                // opens its tier popover; the first click only selects.
+                                const again = root.selStart === chip.tokenIndex && root.selEnd === chip.tokenIndex
                                 root.clearSelection()
                                 root.selectRange(chip.tokenIndex, chip.tokenIndex)
                                 root.anchor = chip.tokenIndex
+                                if (again && chip.like) {
+                                    root.cursor = chip.tokenIndex + 1
+                                    root.openTierPopup(chip.tokenIndex)
+                                    return
+                                }
                             }
                             root.cursor = chip.tokenIndex + 1
                             input.focusInput()
@@ -668,6 +846,7 @@ Item {
                 }
 
                 Repeater {
+                    id: beforeCursor
                     model: root.tokens.slice(0, root.cursor)
                     delegate: Chip {
                         required property int index
@@ -689,6 +868,7 @@ Item {
                 }
                 TagAutoField {
                     id: input
+                    objectName: "input"
                     height: 24
                     width: Math.max(root.tokens.length === 0 && text.length === 0 ? 220 : 80,
                                     inputMetrics.advanceWidth + 28)
@@ -699,7 +879,7 @@ Item {
                     sampleFn: root.tagSampleFn
                     suggestionMinWidth: 320 // the entry field is only as wide as its text
                     showClearButton: false  // the box has one ✕ for the whole query
-                    placeholderText: root.tokens.length === 0 ? qsTr("Type a tag, is:, album:, cat:, ( or -") : ""
+                    placeholderText: root.tokens.length === 0 ? qsTr("Type a tag, is:, album:, cat:, like:, ( or -") : ""
                     // Syntax is typed here, so only '"' is barred (it can't be quoted).
                     validatorRegex: /[^"]*/
                     filterFn: (t) => { const p = root.predicatePrefix(t); return p ? p.rest : t }
@@ -720,6 +900,7 @@ Item {
                 }
 
                 Repeater {
+                    id: afterCursor
                     model: root.tokens.slice(root.cursor)
                     delegate: Chip {
                         required property int index
@@ -727,6 +908,68 @@ Item {
                         tok: modelData
                         tokenIndex: root.cursor + index
                     }
+                }
+            }
+        }
+
+        // The like: tier popover: the five tiers with their details, the chip's
+        // current one marked, and the live count for the hovered (else current)
+        // tier. Opened by a second click on the selected like: chip or by @.
+        Popup {
+            id: tierPopup
+            property int tokenIndex: -1
+            property string hoverTier: ""
+            readonly property string currentTier: tokenIndex >= 0 && tokenIndex < root.tokens.length
+                ? (root.tokens[tokenIndex].tier || "near") : ""
+            parent: root
+            focus: true
+            modal: false
+            padding: 6
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            onClosed: { tokenIndex = -1; input.focusInput() }
+            contentItem: ColumnLayout {
+                spacing: 2
+                Repeater {
+                    model: tierPopup.visible && root.library && root.library.similarityTiers ? root.library.similarityTiers() : []
+                    delegate: ItemDelegate {
+                        id: tierRow
+                        required property var modelData
+                        readonly property bool current: modelData.name === tierPopup.currentTier
+                        Layout.fillWidth: true
+                        implicitHeight: 28
+                        hoverEnabled: true
+                        focusPolicy: Qt.NoFocus
+                        onHoveredChanged: tierPopup.hoverTier = hovered ? modelData.name : (tierPopup.hoverTier === modelData.name ? "" : tierPopup.hoverTier)
+                        onClicked: root.chooseTier(modelData.name)
+                        contentItem: RowLayout {
+                            spacing: 8
+                            Label {
+                                Layout.preferredWidth: 12
+                                text: tierRow.current ? "✓" : ""
+                                font.pixelSize: 12
+                                color: root.accent
+                            }
+                            Label {
+                                Layout.preferredWidth: 60
+                                text: "@" + tierRow.modelData.name
+                                font.family: "monospace"
+                                font.pixelSize: 12
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: tierRow.modelData.detail
+                                font.pixelSize: 11
+                                color: sys.placeholderText
+                            }
+                        }
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    font.pixelSize: 11
+                    color: sys.placeholderText
+                    text: tierPopup.visible ? root.tierCountText(tierPopup.tokenIndex, tierPopup.hoverTier || tierPopup.currentTier) : ""
                 }
             }
         }

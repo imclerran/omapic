@@ -17,7 +17,10 @@
 #include <QVariantMap>
 #include <QVector>
 
+#include <functional>
+
 #include "clipboard.h"
+#include "fingerprint.h"
 #include "oql.h"
 #include "textmatch.h"
 
@@ -28,12 +31,38 @@
 // the validation verdict and the text that would be saved.
 namespace {
 
+// Fingerprint sets for the mock photos: the full frame and the centre square,
+// the other windows fillers far from everything else used here.
+fingerprint::Set setOf(quint64 full, quint64 square)
+{
+    fingerprint::Set s;
+    s.count = fingerprint::kSetSize;
+    s.h[0] = full;
+    s.h[1] = 0xAAAAAAAAAAAAAAAAULL;
+    s.h[2] = square;
+    s.h[3] = 0x5555555555555555ULL;
+    s.h[4] = 0x3333333333333333ULL;
+    s.h[5] = 0xCCCCCCCCCCCCCCCCULL;
+    return s;
+}
+const quint64 kFullA = 0xF0F0F0F0F0F0F0F0ULL;
+const quint64 kSquareA = 0x0F0F0F0F0F0F0F0FULL;
+const quint64 kOther = 0x00FF00FF00FF00FFULL;
+const QString kHashA = QStringLiteral("3fa9c2d1e0aa1111") + QString(48, QLatin1Char('1'));
+const QString kHashB = QStringLiteral("3fa9c2d1e0bb2222") + QString(48, QLatin1Char('2'));
+const QString kHashPending = QString(64, QLatin1Char('7'));
+
 // What Library offers the builder, over a hand-built vocabulary and photo set.
 class MockLibrary : public QObject {
     Q_OBJECT
 public:
     MockLibrary()
     {
+        // Photo a: the reference; b: a.jpg's centre square as a full frame
+        // (matches at close, not near); p: imported but not fingerprinted yet.
+        m_vocab.addPhoto(kHashA, setOf(kFullA, kSquareA), QStringLiteral("a.jpg"));
+        m_vocab.addPhoto(kHashB, setOf(kSquareA, kOther), QStringLiteral("b.jpg"));
+        m_vocab.addPhoto(kHashPending, fingerprint::Set(), QStringLiteral("p.jpg"));
         m_vocab.addTag(1, QStringLiteral("beach"));
         m_vocab.addTag(2, QStringLiteral("sunset"));
         m_vocab.addTag(3, QStringLiteral("people"));
@@ -49,6 +78,8 @@ public:
         m_vocab.addAutoTag(43, QStringLiteral("landscape"));
         m_vocab.addAutoTag(44, QStringLiteral("square"));
         m_photos = {{1}, {1, 2, 11}, {1, 3}, {2}, {3, 10}, {}};
+        m_sets = {setOf(kFullA, kSquareA), setOf(kSquareA, kOther), setOf(kOther, kOther),
+                  fingerprint::Set(), fingerprint::Set(), fingerprint::Set()};
         m_ctx.favoritesTagId = 11;
         m_ctx.albumTagIds = {10, 11};
         m_ctx.tagCategory = {{1, 30}};
@@ -76,11 +107,22 @@ public:
             case oql::Token::Or: type = QStringLiteral("or"); break;
             case oql::Token::Unknown: break;
             }
-            out.append(QVariantMap{{QStringLiteral("type"), type}, {QStringLiteral("negated"), t.negated},
-                                   {QStringLiteral("name"), t.name}, {QStringLiteral("id"), t.id},
-                                   {QStringLiteral("value"), t.value}, {QStringLiteral("colorSlot"), -1},
-                                   {QStringLiteral("categoryName"), QString()}, {QStringLiteral("kind"), QString()},
-                                   {QStringLiteral("start"), t.span.start}, {QStringLiteral("length"), t.span.length}});
+            QVariantMap m{{QStringLiteral("type"), type}, {QStringLiteral("negated"), t.negated},
+                          {QStringLiteral("name"), t.name}, {QStringLiteral("id"), t.id},
+                          {QStringLiteral("value"), t.value}, {QStringLiteral("colorSlot"), -1},
+                          {QStringLiteral("categoryName"), QString()}, {QStringLiteral("kind"), QString()},
+                          {QStringLiteral("start"), t.span.start}, {QStringLiteral("length"), t.span.length},
+                          {QStringLiteral("tier"), QString()}, {QStringLiteral("contentHash"), QString()},
+                          {QStringLiteral("thumbPath"), QString()}, {QStringLiteral("pending"), false}};
+            if (t.kind == oql::Token::Predicate && t.name == QStringLiteral("like")) {
+                m.insert(QStringLiteral("tier"), fingerprint::tierName(t.tier));
+                m.insert(QStringLiteral("contentHash"), t.contentHash);
+                m.insert(QStringLiteral("pending"), t.pending);
+                oql::PhotoEntry e;
+                if (!t.contentHash.isEmpty() && m_vocab.photoByHash(t.contentHash, e))
+                    m.insert(QStringLiteral("thumbPath"), QStringLiteral("/p/") + e.name);
+            }
+            out.append(m);
         }
         return out;
     }
@@ -90,10 +132,18 @@ public:
         if (!r.ok())
             return -1;
         int n = 0;
-        for (const QSet<int> &p : m_photos)
-            if (oql::matches(r.root, p, m_ctx))
+        for (int i = 0; i < m_photos.size(); ++i)
+            if (oql::matches(r.root, oql::PhotoFacts{m_photos[i], &m_sets[i]}, m_ctx))
                 ++n;
         return n;
+    }
+    Q_INVOKABLE QVariantList similarityTiers() const
+    {
+        QVariantList out;
+        for (fingerprint::Tier t : fingerprint::allTiers())
+            out.append(QVariantMap{{QStringLiteral("name"), fingerprint::tierName(t)},
+                                   {QStringLiteral("detail"), fingerprint::tierDetail(t)}});
+        return out;
     }
     Q_INVOKABLE QVariantMap queryVocabulary() const
     {
@@ -105,6 +155,7 @@ public:
 private:
     oql::MapVocabulary m_vocab;
     QVector<QSet<int>> m_photos;
+    QVector<fingerprint::Set> m_sets;
     oql::EvalContext m_ctx;
 };
 
@@ -137,7 +188,19 @@ private slots:
     void enterOnUnresolvedTextOffersSplit();
     void autoTagRowsAndSerialization();
 
+    // The like: predicate
+    void likeChipShowsPrefixTierAndThumbnail();
+    void firstClickSelectsSecondOpensPopover();
+    void atKeyOpensPopoverAndChangesTier();
+    void enterStillClearsSelection();
+    void likeSuggestionRowsAndHint();
+    void pasteLiteralResolves();
+
 private:
+    // The chip item showing token `index`, or null.
+    QQuickItem *chipItem(int index) const;
+    void clickChip(int index, Qt::KeyboardModifiers mods = Qt::NoModifier);
+    bool tierPopupOpen() const { return m_builder->property("tierPopupOpen").toBool(); }
     QVariantList tokens() const { return m_builder->property("tokens").toList(); }
     QString tokenType(int i) const { return tokens().at(i).toMap().value(QStringLiteral("type")).toString(); }
     QString tokenName(int i) const { return tokens().at(i).toMap().value(QStringLiteral("name")).toString(); }
@@ -223,6 +286,32 @@ void TestQueryBuilder::cleanup()
 void TestQueryBuilder::load(const QString &query)
 {
     QMetaObject::invokeMethod(m_builder, "setQueryText", Q_ARG(QVariant, query));
+}
+
+QQuickItem *TestQueryBuilder::chipItem(int index) const
+{
+    // Repeater delegates have no QObject parent, so walk the item tree.
+    std::function<QQuickItem *(QQuickItem *)> find = [&](QQuickItem *item) -> QQuickItem * {
+        if (item->objectName() == QStringLiteral("chip") && item->property("tokenIndex").toInt() == index)
+            return item;
+        for (QQuickItem *c : item->childItems())
+            if (QQuickItem *hit = find(c))
+                return hit;
+        return nullptr;
+    };
+    return find(m_builder);
+}
+
+void TestQueryBuilder::clickChip(int index, Qt::KeyboardModifiers mods)
+{
+    // A click moves the cursor, which re-creates the chips around the entry
+    // field; the Flow lays them out on the next frame, so let one pass first.
+    QTest::qWait(20);
+    QQuickItem *c = chipItem(index);
+    QVERIFY2(c, "no chip for that token");
+    const QPointF centre = c->mapToScene(QPointF(c->width() / 2, c->height() / 2));
+    QTest::mouseClick(m_window, Qt::LeftButton, mods, centre.toPoint());
+    QTest::qWait(20);
 }
 
 void TestQueryBuilder::loadsTextAsChips()
@@ -510,6 +599,219 @@ void TestQueryBuilder::autoTagRowsAndSerialization()
     QCOMPARE(tokenType(0), QStringLiteral("pred"));
     QCOMPARE(tokenType(1), QStringLiteral("tag"));
     QCOMPARE(text(), QStringLiteral("is:landscape beach"));
+}
+
+// --- The like: predicate ------------------------------------------------------
+
+void TestQueryBuilder::likeChipShowsPrefixTierAndThumbnail()
+{
+    load(QStringLiteral("beach like:3fa9c2d1e0a@close"));
+    QCOMPARE(tokens().size(), 2);
+    QCOMPARE(tokenType(1), QStringLiteral("pred"));
+    QCOMPARE(tokenName(1), QStringLiteral("like"));
+    const QVariantMap tok = tokens().at(1).toMap();
+    QCOMPARE(tok.value(QStringLiteral("value")).toString(), QStringLiteral("3fa9c2d1e0a"));
+    QCOMPARE(tok.value(QStringLiteral("tier")).toString(), QStringLiteral("close"));
+    QCOMPARE(tok.value(QStringLiteral("contentHash")).toString(), kHashA);
+    QCOMPARE(tok.value(QStringLiteral("thumbPath")).toString(), QStringLiteral("/p/a.jpg"));
+    QVERIFY(!tok.value(QStringLiteral("pending")).toBool());
+    QVERIFY(valid());
+    QCOMPARE(text(), QStringLiteral("beach like:3fa9c2d1e0a@close"));
+    QCOMPARE(m_builder->property("matchCount").toInt(), 2); // a and b, both tagged beach
+    // The chip reads like its text form, tier included, with the thumbnail after it.
+    QQuickItem *chip = chipItem(1);
+    QVERIFY(chip);
+    QQuickItem *label = chip->findChild<QQuickItem *>(QStringLiteral("chipLabel"));
+    QVERIFY(label);
+    QCOMPARE(label->property("text").toString(), QStringLiteral("like:3fa9c2d1e0a@close"));
+    QQuickItem *thumb = chip->findChild<QQuickItem *>(QStringLiteral("likeThumb"));
+    QVERIFY(thumb);
+    QVERIFY(thumb->isVisible());
+    QCOMPARE(thumb->width(), 16.0);
+    QVERIFY2(thumb->property("source").toUrl().toString().contains(QStringLiteral("%2Fp%2Fa.jpg")),
+             qPrintable(thumb->property("source").toUrl().toString()));
+    QCOMPARE(chip->width(), label->property("implicitWidth").toReal() + 33);
+    // The default tier is shown on the chip even though the canonical text omits it.
+    load(QStringLiteral("like:3fa9c2d1e0a"));
+    QCOMPARE(chipItem(0)->findChild<QQuickItem *>(QStringLiteral("chipLabel"))->property("text").toString(),
+             QStringLiteral("like:3fa9c2d1e0a@near"));
+    QCOMPARE(text(), QStringLiteral("like:3fa9c2d1e0a"));
+    QCOMPARE(m_builder->property("matchCount").toInt(), 1);
+    // A pending reference is marked; a literal has no thumbnail.
+    load(QStringLiteral("like:777777"));
+    QVERIFY(tokens().at(0).toMap().value(QStringLiteral("pending")).toBool());
+    QCOMPARE(m_builder->property("matchCount").toInt(), 0);
+    load(QStringLiteral("like:#0f0f0f0f0f0f0f0f@loose"));
+    QCOMPARE(tokens().at(0).toMap().value(QStringLiteral("value")).toString(), QStringLiteral("#0f0f0f0f0f0f0f0f"));
+    // The thumbnail slot stays (a generic glyph), with nothing to load.
+    QVERIFY(chipItem(0)->findChild<QQuickItem *>(QStringLiteral("likeThumb"))->property("source").toUrl().isEmpty());
+    QCOMPARE(text(), QStringLiteral("like:#0f0f0f0f0f0f0f0f@loose"));
+}
+
+void TestQueryBuilder::firstClickSelectsSecondOpensPopover()
+{
+    load(QStringLiteral("beach like:3fa9c2d1e0a@close"));
+    QVERIFY(!tierPopupOpen());
+    // The first click selects, like any chip.
+    clickChip(1);
+    QCOMPARE(m_builder->property("selStart").toInt(), 1);
+    QCOMPARE(m_builder->property("selEnd").toInt(), 1);
+    QVERIFY(!tierPopupOpen());
+    // The second click on the already selected chip opens the tier popover.
+    clickChip(1);
+    QTRY_VERIFY(tierPopupOpen());
+    QCOMPARE(m_builder->property("tierPopupIndex").toInt(), 1);
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(!tierPopupOpen());
+    QCOMPARE(tokens().size(), 2);
+    // A second click on an ordinary chip does nothing of the kind.
+    clickChip(0);
+    clickChip(0);
+    QVERIFY(!tierPopupOpen());
+    QCOMPARE(m_builder->property("selStart").toInt(), 0);
+    // Shift+click extends the selection instead of opening anything.
+    clickChip(1, Qt::ShiftModifier);
+    QCOMPARE(m_builder->property("selStart").toInt(), 0);
+    QCOMPARE(m_builder->property("selEnd").toInt(), 1);
+    QVERIFY(!tierPopupOpen());
+}
+
+void TestQueryBuilder::atKeyOpensPopoverAndChangesTier()
+{
+    load(QStringLiteral("beach like:3fa9c2d1e0a@close"));
+    // @ with the like: chip selected opens the popover; choosing a tier
+    // rewrites the chip and the saved text.
+    key(Qt::Key_Left, Qt::ShiftModifier);
+    QCOMPARE(m_builder->property("selStart").toInt(), 1);
+    type(QStringLiteral("@"));
+    QTRY_VERIFY(tierPopupOpen());
+    QCOMPARE(inputText(), QString());
+    QMetaObject::invokeMethod(m_builder, "chooseTier", Q_ARG(QVariant, QStringLiteral("related")));
+    QTRY_VERIFY(!tierPopupOpen());
+    QCOMPARE(tokens().at(1).toMap().value(QStringLiteral("tier")).toString(), QStringLiteral("related"));
+    QVERIFY(valid());
+    QCOMPARE(text(), QStringLiteral("beach like:3fa9c2d1e0a@related"));
+    QCOMPARE(m_builder->property("serialized").toString(), QStringLiteral("\"beach\" like:3fa9c2d1e0a@related"));
+    // Back to the default: the chip says @near, the canonical text omits it.
+    // (The cursor sits before the chip after the first selection, so Shift+→
+    // selects it again.)
+    key(Qt::Key_Escape);
+    key(Qt::Key_Right, Qt::ShiftModifier);
+    QCOMPARE(m_builder->property("selStart").toInt(), 1);
+    type(QStringLiteral("@"));
+    QTRY_VERIFY(tierPopupOpen());
+    QMetaObject::invokeMethod(m_builder, "chooseTier", Q_ARG(QVariant, QStringLiteral("near")));
+    QCOMPARE(text(), QStringLiteral("beach like:3fa9c2d1e0a"));
+    QCOMPARE(m_builder->property("matchCount").toInt(), 1);
+    // @ with no selection, right after a like: chip, offers the tiers as rows.
+    key(Qt::Key_Escape);
+    QVERIFY(!m_builder->property("hasSelection").toBool());
+    type(QStringLiteral("@"));
+    QVERIFY(!tierPopupOpen());
+    QVERIFY(m_builder->findChild<QObject *>(QStringLiteral("input"))->property("popupOpen").toBool());
+    key(Qt::Key_Down); key(Qt::Key_Down); key(Qt::Key_Down); key(Qt::Key_Down); key(Qt::Key_Down); // @loose
+    key(Qt::Key_Tab);
+    QCOMPARE(inputText(), QString());
+    QCOMPARE(tokens().size(), 2);
+    QCOMPARE(text(), QStringLiteral("beach like:3fa9c2d1e0a@loose"));
+    QCOMPARE(m_builder->property("matchCount").toInt(), 2);
+    // @ elsewhere (after a tag) is just text.
+    load(QStringLiteral("beach"));
+    type(QStringLiteral("@"));
+    QCOMPARE(inputText(), QStringLiteral("@"));
+}
+
+void TestQueryBuilder::enterStillClearsSelection()
+{
+    load(QStringLiteral("beach like:3fa9c2d1e0a@close"));
+    QSignalSpy submitted(m_builder, SIGNAL(submitted()));
+    key(Qt::Key_Left, Qt::ShiftModifier);
+    QCOMPARE(m_builder->property("selStart").toInt(), 1);
+    key(Qt::Key_Return);
+    QVERIFY(!m_builder->property("hasSelection").toBool());
+    QVERIFY(!tierPopupOpen());
+    QCOMPARE(submitted.count(), 0);
+    QCOMPARE(tokens().size(), 2);
+    // - on the selected like: chip negates it, as for any chip. (The cursor
+    // stayed before the chip, so Shift+→ selects it again.)
+    key(Qt::Key_Right, Qt::ShiftModifier);
+    QCOMPARE(m_builder->property("selStart").toInt(), 1);
+    type(QStringLiteral("-"));
+    QVERIFY(tokenNegated(1));
+    QCOMPARE(text(), QStringLiteral("beach -like:3fa9c2d1e0a@close"));
+    QCOMPARE(m_builder->property("matchCount").toInt(), 1); // {1,3}: beach, far from a
+}
+
+void TestQueryBuilder::likeSuggestionRowsAndHint()
+{
+    load(QString());
+    // "like:" is offered among the predicates and, picked, waits for a value.
+    type(QStringLiteral("lik"));
+    key(Qt::Key_Down);
+    key(Qt::Key_Tab);
+    QCOMPARE(inputText(), QStringLiteral("like:"));
+    QCOMPARE(tokens().size(), 0);
+    // With no gallery selection, a single hint row that commits nothing.
+    QObject *input = m_builder->findChild<QObject *>(QStringLiteral("input"));
+    QVERIFY(input);
+    QVariantMap row = input->property("highlightedRow").toMap();
+    key(Qt::Key_Down);
+    row = input->property("highlightedRow").toMap();
+    QCOMPARE(row.value(QStringLiteral("kind")).toString(), QStringLiteral("hint"));
+    QVERIFY(row.value(QStringLiteral("name")).toString().contains(QStringLiteral("Find similar")));
+    key(Qt::Key_Return);
+    QCOMPARE(tokens().size(), 0);
+    QCOMPARE(inputText(), QStringLiteral("like:"));
+    // With a selection, one row per photo committing like:<prefix>.
+    m_builder->setProperty("similarCandidates", QVariantList{
+        QVariantMap{{QStringLiteral("prefix"), QStringLiteral("3fa9c2d1e0a")}, {QStringLiteral("name"), QStringLiteral("a.jpg")}, {QStringLiteral("thumbPath"), QStringLiteral("/p/a.jpg")}},
+        QVariantMap{{QStringLiteral("prefix"), QStringLiteral("3fa9c2d1e0b")}, {QStringLiteral("name"), QStringLiteral("b.jpg")}, {QStringLiteral("thumbPath"), QStringLiteral("/p/b.jpg")}},
+    });
+    QMetaObject::invokeMethod(input, "refreshSuggestions");
+    key(Qt::Key_Down);
+    row = input->property("highlightedRow").toMap();
+    QCOMPARE(row.value(QStringLiteral("kind")).toString(), QStringLiteral("photo"));
+    QCOMPARE(row.value(QStringLiteral("name")).toString(), QStringLiteral("a.jpg"));
+    key(Qt::Key_Down);
+    key(Qt::Key_Return);
+    QCOMPARE(tokens().size(), 1);
+    QCOMPARE(tokens().at(0).toMap().value(QStringLiteral("value")).toString(), QStringLiteral("3fa9c2d1e0b"));
+    QCOMPARE(text(), QStringLiteral("like:3fa9c2d1e0b"));
+    QCOMPARE(inputText(), QString());
+    // A typed prefix with a tier resolves on Tab like any token.
+    type(QStringLiteral("like:3FA9C2D1E0A@same"));
+    key(Qt::Key_Tab);
+    QCOMPARE(tokens().size(), 2);
+    QCOMPARE(tokens().at(1).toMap().value(QStringLiteral("tier")).toString(), QStringLiteral("same"));
+    QCOMPARE(text(), QStringLiteral("like:3fa9c2d1e0b like:3fa9c2d1e0a@same"));
+    // An ambiguous prefix stays as text with the parser's message.
+    type(QStringLiteral("like:3fa9c2"));
+    key(Qt::Key_Tab);
+    QCOMPARE(tokens().size(), 2);
+    QCOMPARE(inputText(), QStringLiteral("like:3fa9c2"));
+}
+
+void TestQueryBuilder::pasteLiteralResolves()
+{
+    load(QStringLiteral("beach"));
+    Clipboard clip;
+    clip.setText(QStringLiteral("like:#0F0F0F0F0F0F0F0F@close | like:3fa9c2d1e0a"));
+    key(Qt::Key_V, Qt::ControlModifier);
+    QCOMPARE(tokens().size(), 4);
+    QCOMPARE(tokenType(1), QStringLiteral("pred"));
+    QCOMPARE(tokens().at(1).toMap().value(QStringLiteral("value")).toString(), QStringLiteral("#0f0f0f0f0f0f0f0f"));
+    QCOMPARE(tokens().at(1).toMap().value(QStringLiteral("tier")).toString(), QStringLiteral("close"));
+    QCOMPARE(tokenType(2), QStringLiteral("or"));
+    QCOMPARE(tokenType(3), QStringLiteral("pred"));
+    QVERIFY(valid());
+    QCOMPARE(text(), QStringLiteral("beach (like:#0f0f0f0f0f0f0f0f@close | like:3fa9c2d1e0a)"));
+    QVERIFY(!m_builder->property("hasSelection").toBool());
+    // A bad reference pastes as a highlighted bad chip.
+    clip.setText(QStringLiteral("like:abcdef"));
+    key(Qt::Key_V, Qt::ControlModifier);
+    QCOMPARE(tokens().size(), 5);
+    QCOMPARE(tokenType(4), QStringLiteral("bad"));
+    QCOMPARE(m_builder->property("selStart").toInt(), 4);
 }
 
 QTEST_MAIN(TestQueryBuilder)

@@ -2896,6 +2896,8 @@ ApplicationWindow {
                 }
                 aliases: library.tagAliases
                 implications: library.tagImplications
+                // A bare like: offers the gallery's selected photos.
+                similarCandidates: library.similarCandidates(win.selectedIds)
                 // Enter on an empty field: save (smart mode) or apply (advanced).
                 onSubmitted: {
                     if (smartAlbumDialog.mode === "smart" && smartAlbumDialog.formValid)
@@ -2911,7 +2913,7 @@ ApplicationWindow {
                 font.pixelSize: 12
                 color: appPalette.placeholderText
                 text: qsTr("Tab or Enter commits a chip (Space doesn't — names can contain spaces). "
-                         + "Type ( for a group, - for NOT, | for OR, is: / album: / cat: for predicates. "
+                         + "Type ( for a group, - for NOT, | for OR, is: / album: / cat: / like: for predicates. "
                          + "NOT binds tightest, then OR, then AND.")
             }
             RowLayout {
@@ -3013,6 +3015,17 @@ ApplicationWindow {
         MenuItem {
             text: win.menuPhotoIsVideo ? qsTr("Play video") : qsTr("View photo")
             onTriggered: win.openViewer(win.menuPhotoId)
+        }
+        // Narrow the gallery to photos that look like this one: the like: term
+        // at its default tier, applied as the Advanced query (the strip above
+        // the grid shows it; Edit… opens the builder on it). No dialog.
+        MenuItem {
+            text: qsTr("Find similar…")
+            onTriggered: {
+                const err = library.findSimilar(win.menuPhotoId)
+                if (err.length > 0) win.toast(err)
+                else win.scrollGalleryToTop()
+            }
         }
         // With exactly this photo selected, triage walks the whole view, opening
         // on this photo (the same rule as the Manage menu and Ctrl+T).

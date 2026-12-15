@@ -327,6 +327,13 @@ public:
     // user category (one with a tag on a photo in an enabled folder) as
     // {name, colorSlot}.
     Q_INVOKABLE QVariantMap queryVocabulary() const;
+    // The like: tiers for the builder's popover and @ rows: [{name, detail}],
+    // tightest first.
+    Q_INVOKABLE QVariantList similarityTiers() const;
+    // The like: candidates a bare "like:" offers: the given photos (the gallery
+    // selection) as [{prefix, name, thumbPath}], at most five, skipping any not
+    // yet hashed.
+    Q_INVOKABLE QVariantList similarCandidates(const QVariantList &photoIds) const;
 
     // --- Context-menu actions (operate on one or many selected photos) ---
     // Drop the photos from the library only; the files on disk are left untouched.
