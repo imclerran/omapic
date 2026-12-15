@@ -323,8 +323,26 @@ photo on its own; the prefix is what the user can carry into Text mode, the
 CLI or a smart album, and showing it on the chip teaches that. The thumbnail
 is looked up by content hash; when the photo is gone the chip shows a generic
 icon and the `#` literal, with the recorded file name as a tooltip. Hovering
-the chip shows a larger preview and the file name. Clicking it opens the
-tier popover: five rows, the current one marked, the live match count under
+the chip shows a larger preview and the file name.
+
+*Layout.* One pill, the existing 24 px chip in `QueryBuilder.qml`, read left
+to right: the negation mark when negated, then the thumbnail, then one label.
+The thumbnail sits in the leading slot the automatic-tag chips use for their
+icon: 16 px square, centre-cropped as the grid crops, 2 px corner radius,
+inset 6 px from the pill's left end (at that inset it clears the pill's
+curved end; an 18 px square at the usual 3 px inset would not). The label
+follows 4 px after it, in the same 12 px monospace run as every predicate
+chip, with key, prefix and tier as one piece of text, not separately styled
+parts; `album:Trip` is one label and so is this. The right padding is the
+usual 7 px. The thumbnail is informative, not interactive: it is part of the
+chip's hit area, never a second click target inside a 24 px pill.
+
+*Click rule.* A like: chip behaves like every other chip first: click selects
+it, Shift+click extends the selection, `-` on the selected chip toggles NOT,
+Backspace turns it back into text. The tier popover opens from a second click
+on the already selected chip, or Enter while it is selected; it never opens
+on the first click, so the chip does not behave unlike its neighbours. The
+popover shows five rows, the current one marked, the live match count under
 them. Each row pairs the tier word with a short detail in the register of the
 builder's existing predicate rows ("in Favorites", "taller than wide"); the
 longer descriptions in the tier table are for the README, not the UI:
@@ -408,7 +426,8 @@ here so the node design accommodates it; not built in this change.
 - CLI: `--explain` output, `--json` similarity field, `--strict` with pending
   fingerprints, `phash` subcommand, a quoted path outside the library.
 - Query builder (offscreen): Find similar produces an applied `like:` chip;
-  the popover changes the tier and the serialized text; paste of a `#`
+  a second click on the selected chip opens the popover, which changes the
+  tier and the serialized text; a first click only selects; paste of a `#`
   literal.
 
 ## Left to the builder
@@ -418,7 +437,8 @@ here so the node design accommodates it; not built in this change.
   (follow the dimensions precedent).
 - The exact window geometry for the reference set, as long as a centred
   square crop of a 3:2 frame matches at `close`.
-- Popover layout and the chip's thumbnail size.
+- Popover layout (row height, where it anchors, how the match count is
+  drawn). The chip's own geometry is fixed above.
 - Whether the CLI vocabulary subclasses or wraps `MapVocabulary`.
 - Retuning the five distance constants after trying real libraries. The words
   are the contract; the numbers are not.
