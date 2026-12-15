@@ -22,6 +22,7 @@ add_library(omapic_logic STATIC
     ${CMAKE_SOURCE_DIR}/src/photomodel.cpp
     ${CMAKE_SOURCE_DIR}/src/photofiltermodel.cpp
     ${CMAKE_SOURCE_DIR}/src/triagesession.cpp
+    ${CMAKE_SOURCE_DIR}/src/perceptualhash.cpp
 )
 set_target_properties(omapic_logic PROPERTIES AUTOMOC ON)
 target_include_directories(omapic_logic PUBLIC ${CMAKE_SOURCE_DIR}/src)
@@ -69,3 +70,5 @@ omapic_add_test(tst_sidecar)
 omapic_add_test(tst_import)
 omapic_add_test(tst_triagesession)
 omapic_add_test(tst_autotags)
+omapic_add_test(tst_fingerprint)
+omapic_add_test(tst_perceptualhash)

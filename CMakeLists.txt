@@ -20,6 +20,8 @@ add_library(omapic-core STATIC
     src/oql.h src/oqlsyntax.h src/oql.cpp src/oqlparser.cpp
     src/photosort.h src/photosort.cpp
     src/autotags.h src/autotags.cpp
+    src/fingerprint.h src/fingerprint.cpp
+    src/thumbcache.h src/thumbcache.cpp
 )
 target_include_directories(omapic-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(omapic-core PUBLIC Qt6::Core Qt6::Sql)
@@ -70,6 +72,7 @@ qt_add_qml_module(omapic
         src/sidecar.h src/sidecar.cpp
         src/mediascanner.h src/mediascanner.cpp
         src/thumbnailprovider.h src/thumbnailprovider.cpp
+        src/perceptualhash.h src/perceptualhash.cpp
         src/omarchytheme.h src/omarchytheme.cpp
 )
 

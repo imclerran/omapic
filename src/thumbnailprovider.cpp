@@ -4,9 +4,7 @@
 
 #include "thumbnailprovider.h"
 
-#include <QCryptographicHash>
 #include <QDateTime>
-#include <QDir>
 #include <QFileInfo>
 #include <QImage>
 #include <QImageReader>
@@ -14,39 +12,30 @@
 #include <QQuickImageResponse>
 #include <QQuickTextureFactory>
 #include <QRunnable>
-#include <QStandardPaths>
 #include <QThread>
 #include <QUrl>
 
 #include "photo.h"
+#include "thumbcache.h"
 
 namespace {
 
-// Box size used when a request carries no usable size, and the ceiling we'll
-// ever generate (guards against an absurd request blowing up the cache / memory;
-// 1024 covers the largest cell on a 3x display).
+// Box size used when a request carries no usable size. The ceiling we'll ever
+// generate (guards against an absurd request blowing up the cache / memory;
+// 1024 covers the largest cell on a 3x display) is thumbcache::kMaxBox.
 constexpr int kDefaultBox = 320;
-constexpr int kMaxBox = 1024;
 
-// Generated thumbnail sizes (longest edge, physical px). The QML sourceSize is
-// multiplied by the window's devicePixelRatio before it reaches us, and on some
-// Wayland compositors that ratio is unstable for a second or two after launch —
-// here it stepped through ~2.4, 2.0, 1.33 and 1.0 as the window settled. Without
-// bucketing, every visible thumbnail is re-requested (and regenerated from
-// scratch, since the cache keys on size) at each transient scale, blanking the
-// whole grid while it catches up. Snapping the request up to this coarse ladder
-// collapses those transient sizes onto one cache entry; the top rung still
-// covers the largest cell on a HiDPI display.
-constexpr int kSizeLadder[] = {384, 768, kMaxBox};
-
-int snapToLadder(int px)
-{
-    for (int s : kSizeLadder) {
-        if (px <= s)
-            return s;
-    }
-    return kMaxBox;
-}
+// Generated thumbnail sizes (longest edge, physical px) are the ladder in
+// thumbcache.h. The QML sourceSize is multiplied by the window's
+// devicePixelRatio before it reaches us, and on some Wayland compositors that
+// ratio is unstable for a second or two after launch — here it stepped through
+// ~2.4, 2.0, 1.33 and 1.0 as the window settled. Without bucketing, every
+// visible thumbnail is re-requested (and regenerated from scratch, since the
+// cache keys on size) at each transient scale, blanking the whole grid while it
+// catches up. Snapping the request up to that coarse ladder collapses those
+// transient sizes onto one cache entry; the top rung still covers the largest
+// cell on a HiDPI display. The fingerprint pass reads the same entries, which
+// is why the key and the ladder live in the shared header.
 
 // Render a representative frame of a video to `cachePath` using
 // ffmpegthumbnailer (runs on this pool worker thread, so blocking is fine).
@@ -92,15 +81,9 @@ QImage makeThumbnail(const QString &rawId, const QString &cacheDir, int box)
     if (!fi.exists())
         return {};
 
-    // Key on path + mtime + box size, so edited files regenerate automatically
+    // Keyed on path + mtime + box size, so edited files regenerate automatically
     // and each requested size gets its own cache entry.
-    const QByteArray keySrc = (path + QLatin1Char('|')
-                               + QString::number(fi.lastModified().toSecsSinceEpoch())
-                               + QLatin1Char('|') + QString::number(box))
-                                  .toUtf8();
-    const QString key = QString::fromLatin1(
-        QCryptographicHash::hash(keySrc, QCryptographicHash::Sha1).toHex());
-    const QString cachePath = cacheDir + QLatin1Char('/') + key + QStringLiteral(".jpg");
+    const QString cachePath = thumbcache::entryPath(cacheDir, path, fi.lastModified().toSecsSinceEpoch(), box);
 
     QImage img;
     if (QFileInfo::exists(cachePath) && img.load(cachePath))
@@ -165,12 +148,7 @@ private:
 
 ThumbnailProvider::ThumbnailProvider()
 {
-    // Pinned to ~/.cache/omapic regardless of organizationName (set for
-    // QSettings), which would otherwise nest CacheLocation under a second
-    // "omapic". Thumbnails are regenerable, so no migration is needed either way.
-    m_cacheDir = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)
-                 + QStringLiteral("/omapic/thumbnails");
-    QDir().mkpath(m_cacheDir);
+    m_cacheDir = thumbcache::defaultDir();
     m_pool.setMaxThreadCount(qMax(2, QThread::idealThreadCount()));
 }
 
@@ -186,7 +164,7 @@ QQuickImageResponse *ThumbnailProvider::requestImageResponse(const QString &id,
     const int slash = id.indexOf(QLatin1Char('/'));
     const int urlBox = slash > 0 ? id.left(slash).toInt() : 0;
     const QString path = slash > 0 ? id.mid(slash + 1) : id;
-    const int box = snapToLadder(urlBox > 0 ? urlBox : kDefaultBox);
+    const int box = thumbcache::snapToLadder(urlBox > 0 ? urlBox : kDefaultBox);
     auto *response = new ThumbnailResponse(path, m_cacheDir, box);
     m_pool.start(response);
     return response;
