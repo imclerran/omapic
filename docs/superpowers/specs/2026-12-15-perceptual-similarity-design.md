@@ -46,7 +46,7 @@ different feature with a model dependency and is out of scope.
 - Colour sensitivity. pHash works on luminance. A second, colour fingerprint is
   a possible later addition and is designed for (see *Approaches considered*).
 - A numeric threshold in the syntax (`@90`, `≤6 bits`). Raw distances are
-  exposed read-only through `--explain` and `--json`; see *Threshold*.
+  exposed read-only through `--explain` and `--json`; see *Threshold scale*.
 
 ## Anti-goals
 
@@ -99,7 +99,7 @@ inverts intuition.
 maps to a maximum distance in code. Matches the information the hash actually
 carries, reads naturally, completes in the shell, and lets the distances be
 retuned (or the hash replaced) without touching anyone's smart albums. Cost:
-less knob-feel; a four-stop slider instead of a smooth one.
+less knob-feel; a five-stop popover instead of a smooth slider.
 
 ### Reference identity
 
@@ -110,7 +110,7 @@ as the stored form; accepted as a CLI input convenience.
 
 **C. Content-hash prefix (chosen for the text form)**, `like:3fa9c2`. Ugly but
 consistent with how the app identifies content, survives moves and
-re-import, and the GUI hides it behind a thumbnail.
+re-import, and the GUI pairs it with a thumbnail.
 
 **D. The fingerprint itself (chosen for the stored form)**, `like:#<16 hex>`.
 A term that carries its own fingerprint needs no lookup at evaluation time,
@@ -250,7 +250,7 @@ named `like:…` must be quoted.
 
 | text | resolves to |
 |---|---|
-| `like:3fa9c2` | the library photo whose content hash starts with the prefix; at least 6 hex characters; must be unique |
+| `like:3fa9c2` | the library photo whose content hash starts with the prefix; at least 6 hex characters; must be unique. Matched against the hex part of the stored hash, so a sampled `s1:<hex>` hash is found by its hex too, and the formatter emits the hex part only |
 | `like:#a3f09c1e5b2d7f40` | a literal 64-bit fingerprint, exactly 16 hex characters |
 | `like:"<path>"` | a photo by path: the library row if there is one, else the file fingerprinted on the fly (CLI only; see *Vocabulary*) |
 
@@ -282,28 +282,43 @@ an error listing all five.
 - `QString contentHash` — the photo it came from, empty for a `#` literal;
 - `name` — a display label (the file name at creation), never authoritative.
 
-Equality compares `hashes` and `tier` only. `span` as usual. `isLeaf()` holds.
+Equality compares the full-frame hash (`hashes[0]`) and `tier` only: the
+other five are tolerance data, recorded like the names on tag leaves, never
+identity. `span` as usual. `isLeaf()` holds.
 
 **Vocabulary.** The abstract class gains:
 
-- `resolvePhotoPrefix(prefix) → {status: unique | none | ambiguous, contentHash, hashes, name, candidates}`;
-- `photoByHash(contentHash) → {found, hashes, name}` for the formatter;
+- `resolvePhotoPrefix(prefix) → {status: unique | none | ambiguous, contentHash, set, name, candidates}`;
+- `photoByHash(contentHash) → {found, set, name}` for the formatter and the
+  chip's thumbnail;
+- `uniquePrefix(contentHash, minLen) → QString`, the shortest prefix of at
+  least `minLen` hex characters that no other photo shares, for the formatter;
 - `resolvePhotoPath(path) → same shape as the prefix result`, default
   implementation returns `none`.
 
-`MapVocabulary` gets a photo table (`addPhoto(contentHash, set, name)`) so
-tests fill it by hand. `Library::vocabulary()` and the CLI fill it from
-`photos` (hash, phash, phash_set, file name); see the open question on
-per-keystroke cost in the consistency review. On-the-fly file hashing lives only in the CLI's vocabulary; the parser
-stays free of I/O. *Builder's call*: whether the CLI subclasses
-`MapVocabulary` or wraps it.
+These are answered from the database, not from a table in memory.
+`Library::vocabulary()` is built afresh on every parse (the builder parses
+per keystroke through `queryMatchCount`), and `Database::fillVocabulary`
+loads tags, aliases, albums and categories only; copying every photo's hash
+and 48-byte set into it per keystroke would be a full-table scan each time.
+Instead the app's vocabulary holds a reference to the open `Database` and
+answers the three photo lookups with range queries on `idx_photos_hash`
+(`hash >= ? AND hash < ?` over the hex prefix, with the `s1:` form covered by
+a second range), returning the handful of candidates. `MapVocabulary` keeps an
+in-memory photo table (`addPhoto(contentHash, set, name)`) so tests fill it
+by hand; the two implement the same interface. On-the-fly file hashing lives
+only in the CLI's vocabulary; the parser stays free of I/O. *Builder's call*:
+whether the database-backed vocabulary subclasses `MapVocabulary` for the
+name tables or wraps it.
 
 **Formatter.** For a Similar node whose `contentHash` still resolves, emit
-`like:<prefix>@<tier>` with the shortest unique prefix of at least 8
-characters at format time; `@near` is omitted since it is the default. Else
-emit `like:#<16 hex of hashes[0]>@<tier>`. Round-trip holds under the equality
-rule above. A `#` literal carries only the full-frame hash, so a term that
-loses its reference also loses crop and mirror tolerance; `--explain` says so.
+`like:<prefix>@<tier>` with `uniquePrefix(contentHash, 8)` at format time;
+`@near` is omitted since it is the default. Else emit
+`like:#<16 hex of hashes[0]>@<tier>`. Round-trip holds for both forms under
+the equality rule above: the prefix form re-reads the whole set from the row,
+and the literal re-reads the full frame, which is all equality compares. A
+`#` literal carries only the full-frame hash, so a term that loses its
+reference also loses crop and mirror tolerance; `--explain` says so.
 
 **Tokenizer.** A `like:` token is `Token::Predicate` with `name = "like"`,
 `value = <prefix or literal>`, plus new fields `tier` and `contentHash` so the
@@ -348,9 +363,20 @@ windows. Off-centre crops are not covered and are not promised.
 
 - `oql::matches` gains an overload taking a `PhotoFacts { const QSet<int>
   &tags; const FingerprintSet *fingerprints; }` (null when not yet computed).
-  The existing tag-set signature forwards with a null set, so every existing
-  caller and test still compiles; see the consistency review for the call
-  sites that must switch.
+  The existing tag-set signature forwards with a null set, so tests and
+  hand-built callers still compile, but a site left on it evaluates every
+  `like:` term as false with no warning. Each of the thirteen production
+  sites therefore switches to `PhotoFacts`, and a test covers one query
+  through each surface:
+  - `PhotoFilterModel::filterAcceptsRow`, three calls (album gate, sidebar
+    selection, applied Advanced query);
+  - `Library::albumTiles`, three calls (album counts and thumbnails for the
+    Albums view);
+  - `Library::albumSlideshowSources`, `Library::advancedScopeIds`,
+    `Library::queryMatchCount` (the builder's live count),
+    `Library::tagScopeIds` (sidebar narrowing), one call each;
+  - `cli.cpp` `resolveQuery` and the smart-album counts in `omapic albums`,
+    one call each.
 - A Similar node matches when the photo has fingerprints and the tier's
   minimum distance (above) is within its maximum.
   A photo with no fingerprint yet never matches (and so always matches
@@ -365,20 +391,22 @@ windows. Off-centre crops are not covered and are not promised.
 
 ### UI
 
-**Entry point.** A "Find similar…" item in the photo context menu (grid,
-viewer, slideshow, triage) and the details panel. It builds the term from
-the photo's stored fingerprint set (computing it on the spot if the pass has
-not reached that photo yet), opens the Advanced query builder with the single
-`like:` chip and applies it at once, so the gallery narrows and the strip
-above the photos shows the chip. From there the user can add terms, change the
-tier, or Save as smart album. *Builder's call*: whether it replaces or
-appends to an Advanced query that is already applied; replacing is the
-expected behaviour.
+**Entry point.** A "Find similar…" item in the grid's photo context menu
+(`photoMenu` in `Main.qml`), and nowhere else in this change: the viewer and
+slideshow menus, the triage view and the details panel are left alone. It
+builds the term from the photo's stored fingerprint set (computing it on the
+spot if the pass has not reached that photo yet) and applies it through
+`setAdvancedQuery` with the text `like:<prefix>` at the default tier. No
+dialog opens: the gallery narrows and the existing Advanced strip above the
+photos shows the query, with its Edit… button opening the builder on it and
+its ✕ clearing it, exactly as for any applied query. An Advanced query that
+was already applied is replaced. Changing the tier, adding terms and Save as
+smart album all happen in the builder reached through Edit….
 
-**Chip.** A `like:` chip reads like its text form: a small thumbnail of the
-reference, then `like:3fa9c2@close`, the same prefix and tier the formatter
-writes (the tier shown even when it is the default `near`, so the chip always
-says what it does). The thumbnail at chip size is too small to identify a
+**Chip.** A `like:` chip reads like its text form, `like:3fa9c2@close`, the
+same prefix and tier the formatter writes (the tier shown even when it is the
+default `near`, so the chip always says what it does), followed by a small
+thumbnail of the reference. The thumbnail at chip size is too small to identify a
 photo on its own; the prefix is what the user can carry into Text mode, the
 CLI or a smart album, and showing it on the chip teaches that. The thumbnail
 is looked up by content hash; when the photo is gone the chip shows a generic
@@ -386,22 +414,27 @@ icon and the `#` literal, with the recorded file name as a tooltip. Hovering
 the chip shows a larger preview and the file name.
 
 *Layout.* One pill, the existing 24 px chip in `QueryBuilder.qml`, read left
-to right: the negation mark when negated, then the thumbnail, then one label.
-The thumbnail sits in the leading slot the automatic-tag chips use for their
-icon: 16 px square, centre-cropped as the grid crops, 2 px corner radius,
-inset 6 px from the pill's left end (at that inset it clears the pill's
-curved end; an 18 px square at the usual 3 px inset would not). The label
-follows 4 px after it, in the same 12 px monospace run as every predicate
-chip, with key, prefix and tier as one piece of text, not separately styled
-parts; `album:Trip` is one label and so is this. The right padding is the
-usual 7 px. The thumbnail is informative, not interactive: it is part of the
-chip's hit area, never a second click target inside a 24 px pill.
+to right: the negation mark when negated, then one label, then the thumbnail
+as a trailing element. The composer's chips have no icon today (the `Chip`
+component is a centred label; the automatic-tag icon lives on sidebar and
+picker chips), so the thumbnail is a new element, not a reuse of a slot. The
+label starts after the usual 7 px left padding, in the same 12 px monospace
+run as every predicate chip, with key, prefix and tier as one piece of text,
+not separately styled parts; `album:Trip` is one label and so is this. The
+thumbnail follows 4 px after the label: 16 px square, centre-cropped as the
+grid crops, 2 px corner radius, inset 6 px from the pill's right end (at that
+inset a 16 px square clears the pill's curved end; an 18 px square would
+not). Width is label plus 7 + 4 + 16 + 6 px. The thumbnail is informative,
+not interactive: it is part of the chip's hit area, never a second click
+target inside a 24 px pill.
 
 *Click rule.* A like: chip behaves like every other chip first: click selects
 it, Shift+click extends the selection, `-` on the selected chip toggles NOT,
-Backspace turns it back into text. The tier popover opens from a second click
-on the already selected chip, or Enter while it is selected; it never opens
-on the first click, so the chip does not behave unlike its neighbours. The
+Backspace turns it back into text. Enter keeps its existing meaning (with a
+selection it clears the selection). The tier popover opens from a second
+click on the already selected chip, or from `@` while it is selected, the
+same key-on-selected-chip idiom as `-` for NOT; it never opens on the first
+click, so the chip does not behave unlike its neighbours. The
 popover shows five rows, the current one marked, the live match count under
 them. Each row pairs the tier word with a short detail in the register of the
 builder's existing predicate rows ("in Favorites", "taller than wide"); the
@@ -448,8 +481,9 @@ here so the node design accommodates it; not built in this change.
   exactly one Similar node: `{"distance": 4, "tier": "near"}` where `tier` is
   the tightest tier the distance satisfies, null when past `loose`.
 - `omapic predicates like` lists the three reference forms and five tiers for
-  completion. Shell completion after `like:` offers file paths; after `@`,
-  the tiers.
+  completion, and `like:` joins the key listing and the subcommand's help
+  text (`cli.cpp`, "List the query predicate keys (album:, cat:, is:)").
+  Shell completion after `like:` offers file paths; after `@`, the tiers.
 - `omapic phash <file>…` prints the `#` literal for each file, for scripts
   that build queries.
 - `--strict` treats "N photos have no fingerprint yet" as an error (exit 2),
@@ -491,10 +525,15 @@ here so the node design accommodates it; not built in this change.
   the pass that follows fills them.
 - CLI: `--explain` output, `--json` similarity field, `--strict` with pending
   fingerprints, `phash` subcommand, a quoted path outside the library.
-- Query builder (offscreen): Find similar produces an applied `like:` chip;
-  a second click on the selected chip opens the popover, which changes the
-  tier and the serialized text; a first click only selects; paste of a `#`
-  literal.
+- Query builder (offscreen): Find similar applies the query without opening
+  the dialog and the strip shows it; Edit… opens the builder on the `like:`
+  chip; a first click only selects; a second click or `@` on the selected
+  chip opens the popover, which changes the tier and the serialized text;
+  Enter with the chip selected clears the selection as before; paste of a
+  `#` literal.
+- Vocabulary: the database-backed prefix lookup returns unique, none and
+  ambiguous with candidates; a sampled `s1:` hash is found by its hex prefix;
+  `uniquePrefix` lengthens past 8 when two photos share a prefix.
 
 ## Left to the builder
 
