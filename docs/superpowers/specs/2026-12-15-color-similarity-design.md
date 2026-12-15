@@ -1,32 +1,31 @@
-# Colour similarity: the `color:` predicate
+# Color similarity: the `color:` predicate
 
 Design, 2026-12-15. A sibling of the perceptual-similarity spec
 (`2026-12-15-perceptual-similarity-design.md`, "the `like:` spec" below);
 it reuses that spec's storage pass, reference resolution, chip, popover and
 CLI shapes wherever it can, and says only where it differs. Decisions below
 were made in conversation with the project owner; anything marked *builder's
-call* is left to whoever implements it. Prose here is British like the
-`like:` spec's; everything a user sees (the key, the menu item, the
-subcommand, the tier words) follows the app's US spelling, as "Favorites"
-and "Category color" do.
+call* is left to whoever implements it. Spelling is US throughout, as in
+the app ("Favorites", "Category color"); the British forms survive only as
+accepted input aliases (`colour:`, `grey`, `omapic colours`).
 
 ## Intent
 
-Let a user ask the library for photos by **what colours cover the frame**,
+Let a user ask the library for photos by **what colors cover the frame**,
 with three kinds of reference and a graduated notion of how much of the
 frame, composed with everything OQL can already say:
 
 ```
 color:pink                        photos that are mostly pink
-color:pink@accent                 photos with a pink patch that is not the main colour
+color:pink@accent                 photos with a pink patch that is not the main color
 color:#1e1e2e@most color:teal@accent      wallpapers that already fit a dark theme with a teal accent
 color:3fa9c2                      photos whose palette largely agrees with that photo's
 like:3fa9c2@close -color:3fa9c2   edits of that photo that no longer share its grade
 ```
 
-Colour here means **coverage**: the share of the frame whose pixels read as
-a colour, or as the reference photo's palette. It is a global measure, blind
-to where in the frame the colour sits and to what the picture is of. It is
+Color here means **coverage**: the share of the frame whose pixels read as
+a color, or as the reference photo's palette. It is a global measure, blind
+to where in the frame the color sits and to what the picture is of. It is
 not semantic ("warm", "moody", "autumnal"), although the name table below is
 where such words could later be added as regions.
 
@@ -35,11 +34,11 @@ where such words could later be added as regions.
 - A new OQL predicate, `color:<ref>[@<tier>]`, with the same reach as
   `like:`: smart albums, the query builder, the Advanced strip and
   `omapic query` get it at once.
-- Three reference forms with one meaning: a library photo, a colour name, a
-  hex colour. All three reduce to a share of the frame.
+- Three reference forms with one meaning: a library photo, a color name, a
+  hex color. All three reduce to a share of the frame.
 - One coverage scale, `all` / `most` / `some` / `any`, that means the same
   thing whatever the reference, plus `accent` where a share can be read as a
-  role (names and hex colours).
+  role (names and hex colors).
 - Orthogonal to `like:`. The two compose with AND and NOT; neither changes
   the other's meaning.
 - Computed in the fingerprint pass that already exists, from the image it
@@ -47,23 +46,23 @@ where such words could later be added as regions.
 
 ## Non-goals
 
-- Spatial colour ("blue on top", "a red centre"). The signature is a
+- Spatial color ("blue on top", "a red center"). The signature is a
   histogram; layout is not recorded.
 - Salience. A small vivid patch is not promoted above its share; `accent` is
-  defined by share alone (see *Tiers*). A colour-layout or palette-with-roles
+  defined by share alone (see *Tiers*). A color-layout or palette-with-roles
   signature could be added later and is not designed for here.
-- Colour inside `like:`. Not as a gate, not as a tier modifier. The one place
-  colour may later join `like:` is the deferred sort-by-similarity, as a
+- Color inside `like:`. Not as a gate, not as a tier modifier. The one place
+  color may later join `like:` is the deferred sort-by-similarity, as a
   tiebreak among equal Hamming distances, which changes ordering and never
   membership.
-- Localised colour names. OQL keywords are English (`is:fav`, `cat:`), and
+- Localized color names. OQL keywords are English (`is:fav`, `cat:`), and
   so are these; aliases cover the common spellings.
 - Theme extraction. Aether does that; this predicate is for finding photos
   that fit a palette, not for making one.
 
 ## Anti-goals
 
-- A colour tier that silently changes what a `like:` tier finds. A
+- A color tier that silently changes what a `like:` tier finds. A
   black-and-white conversion stays at `like:…@close`; `-color:` is how a
   query asks about the grade.
 - Tiers whose adjacent steps are indistinguishable in results. If `some` and
@@ -108,11 +107,11 @@ built (all of it landed; the names below are the code's):
 
 ### Inside `like:` or beside it
 
-Folding colour into `like:` was rejected. Its tiers are calibrated on the
-structural distance of a grey image, deliberately so that re-encodes, grades
-and black-and-white versions match at `same`, `near` and `close`. A colour
+Folding color into `like:` was rejected. Its tiers are calibrated on the
+structural distance of a gray image, deliberately so that re-encodes, grades
+and black-and-white versions match at `same`, `near` and `close`. A color
 gate inside it either kills those matches or needs an opt-out. And the
-interesting colour question runs the other way, different pictures that
+interesting color question runs the other way, different pictures that
 share a palette, which no Hamming tier of `like:` can express. A separate
 predicate gives both axes and lets AND combine them:
 `like:3fa9c2@close color:3fa9c2` is "same picture, same grade".
@@ -122,18 +121,18 @@ predicate gives both axes and lets AND combine them:
 - *Chroma pHash* (a DCT hash of the a\* and b\* channels, Hamming distance,
   the existing machinery): rejected. Thresholding at the median discards the
   DC term, so it encodes where the warm and cool regions sit, not what the
-  colours are; a sepia and a cyanotype of one scene hash alike.
-- *Colour layout* (MPEG-7 style, DCT of block means): rejected for the same
+  colors are; a sepia and a cyanotype of one scene hash alike.
+- *Color layout* (MPEG-7 style, DCT of block means): rejected for the same
   reason; it is a layout descriptor.
-- *Dominant palette with roles* (k-means into five colours, dominant and
+- *Dominant palette with roles* (k-means into five colors, dominant and
   accent derived by weight and chroma): considered at length and set aside.
   Roles by salience answered "a pink flower on a lawn" but disagreed with the
   owner's reading of accent, which is about share ("a beige patch covering a
   fifth of a white room is an accent"). With share as the definition the
   histogram already answers it, and the palette is not needed.
 - *Histogram in a perceptual space*: chosen. Global, so robust to crops,
-  mirrors and resizes without a window set; cheap to compare; and a colour
-  name or a hex colour is naturally a weighting over its bins.
+  mirrors and resizes without a window set; cheap to compare; and a color
+  name or a hex color is naturally a weighting over its bins.
 
 ### Tier axis
 
@@ -141,9 +140,9 @@ Coverage won over roles. "Mostly pink", "some pink" and "any pink" are how
 people describe a frame; `dominant` is "most" said differently, and `accent`
 is "some but not most". The owner's decision: all / most / some / any as the
 main axis for every reference, `accent` as an extra word for names and hex
-colours. Roles were considered for photo references ("same dominant colour
-as that photo") and rejected: that is a question about a colour, not about a
-photo, and the builder answers it by offering a selected photo's own colours
+colors. Roles were considered for photo references ("same dominant color
+as that photo") and rejected: that is a question about a color, not about a
+photo, and the builder answers it by offering a selected photo's own colors
 as hex swatches.
 
 ### Cost, estimated
@@ -151,7 +150,7 @@ as hex swatches.
 Not measured; the plan measures it before the pass is widened. From the
 `like:` spec's figures (12 MP JPEGs, 4 cores): the scaled decode is 29 ms a
 file and is the whole cost; a histogram over the same 32×32 image the pHash
-uses is about a thousand colour conversions and bin updates, well under the
+uses is about a thousand color conversions and bin updates, well under the
 0.45 ms of the pHash itself. So on a fresh import the signature is noise on
 top of the fingerprint pass. The real cost is the **upgrade**: a library
 with pHashes and no signatures must decode every photo once more, about the
@@ -163,7 +162,7 @@ reasons the first pass was: deferred, multi-threaded, non-modal.
 
 ### Signature
 
-The **colour signature** of a photo is a histogram over a fixed set of bins
+The **color signature** of a photo is a histogram over a fixed set of bins
 in OKLCH (lightness, chroma, hue), one byte per bin, the bytes summing to
 255 (±rounding). OKLCH rather than HSL because lightness there is comparable
 across hues: in HSL a pure yellow and a pure blue share a lightness of 0.5
@@ -181,7 +180,7 @@ Bin layout, a starting point and *builder's call* within these constraints:
 Binning is **soft**: each pixel spreads its weight over the two nearest bins
 on each axis in proportion to distance, so a hue on a sector edge does not
 flip between bins under a one-step shift of white balance. The chroma floor
-is a constant, applied before hue is consulted: a pale warm grey is grey,
+is a constant, applied before hue is consulted: a pale warm gray is gray,
 whatever its hue angle says.
 
 Input is the oriented image `decodeForFingerprint` already produces, scaled
@@ -194,9 +193,9 @@ name table below is defined in the same OKLCH coordinates the bins use.
 - Schema bumps by one, additive, no backup: `photos.color_sig BLOB`, `kBins`
   bytes, `NULL` = not yet computed.
 - **Unreadable sentinel.** A zero-length blob means the pixels could not be
-  decoded for the signature, the colour twin of `phash = 0` with `phash_set`
+  decoded for the signature, the color twin of `phash = 0` with `phash_set`
   NULL. The two sentinels are written together when a decode fails in the
-  pass, and the colour one alone when a row already has a pHash (an upgraded
+  pass, and the color one alone when a row already has a pHash (an upgraded
   library) and its file has since become unreadable. The pass skips rows
   carrying either sentinel, as it skips `width = 0` rows today, so nothing
   is retried forever; rescan's retry of unreadable rows
@@ -209,19 +208,19 @@ name table below is defined in the same OKLCH coordinates the bins use.
 
 ### Modules
 
-- `colour.h/.cpp` (core, no GUI or database dependency, beside
+- `color.h/.cpp` (core, no GUI or database dependency, beside
   `fingerprint.h`): `Signature` (`quint8 bins[kBins]`, `isNull()` for the
   not-yet-computed and sentinel cases alike), the bin geometry (the OKLCH
-  centre of each index, used by the name table, the hex form and the
+  center of each index, used by the name table, the hex form and the
   swatches), the coverage tiers with their thresholds, names and details,
   the name table with regions and aliases, `Weights` (a `float[kBins]`
   membership vector), `share(const Signature &, const Weights &)` (the dot
   product, scaled to 0–1), `intersection(const Signature &, const Signature
   &)` (the sum over bins of the smaller share, 0–1), the tier rule over a
   share, the literal hex helpers, `weightsForName` and `weightsForHex`, and
-  `topColours(const Signature &, int n)` for the builder's swatches. OKLab
+  `topColors(const Signature &, int n)` for the builder's swatches. OKLab
   conversion is a dozen lines of arithmetic; no new dependency.
-- `perceptualhash.cpp` gains `colour::Signature signature(const QImage
+- `perceptualhash.cpp` gains `color::Signature signature(const QImage
   &oriented)`, so the pass computes both products from one decode. It is the
   only Gui-dependent piece.
 
@@ -253,17 +252,17 @@ keys, a tag literally named `color:…` or `colour:…` must be quoted.
 
 | text | resolves to |
 |---|---|
-| `color:pink` | a colour name from the table below, or one of its aliases, case-insensitive |
-| `color:#e75480`, `color:#e58` | a hex colour, 6 or 3 hex digits after `#` |
+| `color:pink` | a color name from the table below, or one of its aliases, case-insensitive |
+| `color:#e75480`, `color:#e58` | a hex color, 6 or 3 hex digits after `#` |
 | `color:3fa9c2` | the library photo whose content hash starts with the prefix; the `like:` rules (at least `kLikeMinPrefix` hex characters, unique, sampled hashes by their hex part) |
 | `color:#<2·kBins hex>` | a literal signature, exactly `2·kBins` hex characters, what the formatter writes when a photo reference is gone |
 | `color:"<path>"` | a photo by path, CLI only, the `like:` path rule |
 
-A name wins over everything, so a colour name can never be mistaken for a
-hash prefix (no name or alias is spelt in hex digits; a new one must not
-be). After `#`, the digit count decides: 3 or 6 is a colour, `2·kBins` is a
+A name wins over everything, so a color name can never be mistaken for a
+hash prefix (no name or alias is spelled in hex digits; a new one must not
+be). After `#`, the digit count decides: 3 or 6 is a color, `2·kBins` is a
 signature literal, anything else (16, the `like:` literal's length, included)
-is an error naming both lengths. An unknown word is "Unknown colour <word>"
+is an error naming both lengths. An unknown word is "Unknown color <word>"
 with the nearest names as suggestions; an unknown or ambiguous prefix uses
 the `like:` messages.
 
@@ -276,28 +275,28 @@ both.
 
 | tier | share of frame (starting thresholds) | photo reference | name or hex |
 |---|---|---|---|
-| `all` | ≥ 0.8 | same grade: a copy or a re-encode | the frame is that colour |
-| `most` | ≥ 0.5 | shares most of its palette | mostly that colour |
+| `all` | ≥ 0.8 | same grade: a copy or a re-encode | the frame is that color |
+| `most` | ≥ 0.5 | shares most of its palette | mostly that color |
 | `some` | ≥ 0.15 | overlapping palettes | a clear area of it |
-| `any` | ≥ 0.05 | a passing colour resemblance | a visible trace of it |
-| `accent` | ≥ the band's lower edge (`some`, or `any`; see *Left to the builder*) and < `most` | not offered | a patch of it that is not the main colour |
+| `any` | ≥ 0.05 | a passing color resemblance | a visible trace of it |
+| `accent` | ≥ the band's lower edge (`some`, or `any`; see *Left to the builder*) and < `most` | not offered | a patch of it that is not the main color |
 
-The four coverage tiers nest. `accent` is a band: the colour is present at a
+The four coverage tiers nest. `accent` is a band: the color is present at a
 visible share without being what the frame is mostly made of. The words are
-the contract; the thresholds are constants in `colour.h`, free to change.
+the contract; the thresholds are constants in `color.h`, free to change.
 `@accent` after a photo reference or a literal is a parse error listing the
 four valid tiers; an unknown tier after a name or hex lists all five.
 
-**Colour names.** The eleven basic colour terms plus three that photo
+**Color names.** The eleven basic color terms plus three that photo
 libraries lean on. Each is a soft region in OKLCH, not a point and not a
 hue: pink and red share a hue and differ in lightness and chroma; brown is
 dark orange; beige is light, low-chroma orange. Membership is 1 inside the
-core of the region, falls to 0 across a soft margin, and is **normalised so
-that a pure pixel of the colour scores 1**, or every share drifts down and
+core of the region, falls to 0 across a soft margin, and is **normalized so
+that a pure pixel of the color scores 1**, or every share drifts down and
 the thresholds lie. Low chroma overrides hue: below the chroma floor only
 `black`, `gray` and `white` apply.
 
-| name | aliases | region (sketch; the table in `colour.h` is the truth) |
+| name | aliases | region (sketch; the table in `color.h` is the truth) |
 |---|---|---|
 | `red` | | hue 20–40, high chroma, medium lightness |
 | `orange` | | hue 50–80, high chroma, medium to high lightness |
@@ -314,42 +313,41 @@ the thresholds lie. Low chroma overrides hue: below the chroma floor only
 | `gray` | `grey` | achromatic, medium lightness |
 | `white` | | achromatic, high lightness |
 
-The canonical spellings are the US ones the app uses elsewhere (`gray`);
-the formatter writes the canonical name. Hue angles are OKLCH degrees and
-are sketches; the regions are calibrated against the XKCD colour survey
-centroids and a hand-labelled sample from a real library before the
+The formatter writes the canonical name, never an alias. Hue angles are OKLCH degrees and
+are sketches; the regions are calibrated against the XKCD color survey
+centroids and a hand-labeled sample from a real library before the
 constants are fixed. Skin, sand and sunsets sit on the pink / orange / beige
 boundaries and will match two names at once at lower tiers; that is accepted
 and documented.
 
-**Hex colours** are a name with a narrow region: a soft radius in OKLab
-around the point, a constant (*builder's call*, about "the same colour to
-the eye"), with the same normalisation. The radius is not tiered; two axes
+**Hex colors** are a name with a narrow region: a soft radius in OKLab
+around the point, a constant (*builder's call*, about "the same color to
+the eye"), with the same normalization. The radius is not tiered; two axes
 at once (closeness and coverage) is where this stops being explainable, and
 a wider net is what the names are for.
 
-**Node.** `NodeKind::Colour` with:
+**Node.** `NodeKind::Color` with:
 
-- `ColourRef ref` — `{ kind: Name | Hex | Photo | Literal; QString text
+- `ColorRef ref` — `{ kind: Name | Hex | Photo | Literal; QString text
   (the canonical name, the hex as `#rrggbb`, or empty);
-  colour::Signature signature (Photo and Literal only) }`;
-- `colour::Tier tier`;
+  color::Signature signature (Photo and Literal only) }`;
+- `color::Tier tier`;
 - `QString contentHash` and `name` for the Photo kind, recorded like the
   names on tag leaves, never authoritative.
 
 Equality compares `ref.kind`, `ref.text`, the signature bytes and `tier`;
 `contentHash` and `name` are not identity. `span` as usual; `isLeaf()` holds.
 For Name and Hex the membership `Weights` are derived from the ref at parse
-time and cached on the node, never serialised; Photo and Literal carry the
+time and cached on the node, never serialized; Photo and Literal carry the
 signature itself and need no weights (see *Evaluation*).
 
 **Vocabulary.** No new lookups: photo references use `resolvePhotoPrefix`,
 `photoByHash`, `uniquePrefix` and `resolvePhotoPath`. `PhotoEntry` gains the
-colour signature beside the fingerprint set, `DbVocabulary` reads the new
+color signature beside the fingerprint set, `DbVocabulary` reads the new
 column in the same range queries, and `MapVocabulary::addPhoto` gains a
 signature argument (defaulting to null) so existing tests still compile.
-Names and hex colours need no vocabulary; they resolve from the table in
-`colour.h`.
+Names and hex colors need no vocabulary; they resolve from the table in
+`color.h`.
 
 **Formatter.** Names format as `color:<name>`, the canonical name in
 lower-case, an alias replaced by its name. Hex formats as `color:#rrggbb`
@@ -363,9 +361,9 @@ text, and names and hex re-derive their weights.
 **Tokenizer.** `Token::Predicate` with `name = "color"`, `value` = the
 reference text as formatted, `contentHash` and `pending` as for `like:`,
 plus two additions: the tier, and `swatch` (`#rrggbb`, the representative
-colour of a Name or Hex ref; empty for Photo and Literal). The existing
+color of a Name or Hex ref; empty for Photo and Literal). The existing
 `tier` field is typed `fingerprint::Tier`; *builder's call* whether a
-`colour::Tier` field is added beside it or `tier` becomes the tier's word
+`color::Tier` field is added beside it or `tier` becomes the tier's word
 for both predicates, which is what QML reads anyway. `Library::tokenizeQuery`
 passes `swatch` through and fills `thumbPath` for a Photo ref as it does for
 `like:`.
@@ -379,26 +377,26 @@ photo `h` names where they still exist; a literal that cannot be re-derived
 becomes a Missing term, never a silent re-reading.
 
 **Maintenance.** `markMissing`, `replaceTagId` and `referencedIds` ignore
-Colour nodes.
+Color nodes.
 
 ### Evaluation
 
-- `PhotoFacts` gains `const colour::Signature *signature` (null when not yet
+- `PhotoFacts` gains `const color::Signature *signature` (null when not yet
   computed). The thirteen production sites already construct `PhotoFacts`;
   each passes the photo's signature beside its fingerprint set, and the
   surface test from the `like:` spec (`likeTermReachesEverySurface`) gains a
   `color:` term.
 - The **share** of a photo for a term is 0–1 and means "the fraction of
-  this photo's frame that is coloured like the reference", computed one of
+  this photo's frame that is colored like the reference", computed one of
   two ways by `ref.kind`: for Name and Hex, `share(signature, weights)`, the
   dot product with the membership vector; for Photo and Literal,
   `intersection(signature, ref.signature)`. Intersection is not a dot
   product, which is why photo references carry a signature and not weights.
-- A Colour node matches when the photo has a signature and the share clears
+- A Color node matches when the photo has a signature and the share clears
   the tier's threshold; `accent` matches when the share clears the band's
   lower threshold and does not clear `most`. A photo with no signature never
   matches, and so always matches `-color:…`.
-- `oql::usesSimilarity(root)` becomes true for Colour nodes too (rename to
+- `oql::usesSimilarity(root)` becomes true for Color nodes too (rename to
   `needsFingerprints` if the builder prefers; it gates the role reads);
   `PhotoModel` gains a role for the signature, read only when needed
   (*builder's call*: a second role, or one role carrying both products).
@@ -410,18 +408,18 @@ Colour nodes.
 directly under "Find similar…", and nowhere else. It applies
 `color:<prefix>` at the default tier through `setAdvancedQuery`, computing
 both products on the spot when pending, with the same toasts and the same
-strip, Edit… and ✕ behaviour as Find similar.
+strip, Edit… and ✕ behavior as Find similar.
 
 **Chip.** A `color:` chip reads like its text form with the tier always
 shown (`color:pink@most`, `color:#e75480@accent`, `color:3fa9c2@some`),
 followed by the `like:` chip's trailing 16 px element: for a photo
-reference the thumbnail, for a name or hex colour a **swatch** of the
-representative colour, same size, radius and inset. The swatch is the one
-visual difference between a photo chip and a colour chip, and between a
+reference the thumbnail, for a name or hex color a **swatch** of the
+representative color, same size, radius and inset. The swatch is the one
+visual difference between a photo chip and a color chip, and between a
 `like:` chip and a `color:` chip at a glance. A photo reference that is gone
 shows the generic icon and the literal, as `like:` does. Hover shows the
 preview and file name for a photo, and the name, hex and swatch for a
-colour.
+color.
 
 *Click rule and popover.* Exactly the `like:` rules: a first click selects,
 a second click on the selected chip or `@` with it selected opens the tier
@@ -437,12 +435,12 @@ the live count per row, with details in the builder's register:
 | `any` | a visible trace | a passing resemblance |
 | `accent` | a patch, not the main color | — |
 
-**Typing `color:` by hand.** The dropdown offers, in this order: the colour
+**Typing `color:` by hand.** The dropdown offers, in this order: the color
 names matching what has been typed, each with its swatch (all fourteen when
 nothing has been typed yet); then, when the gallery has a selection, one row
-per selected photo with its thumbnail, and for each a row per **top colour**
-of that photo (`topColours`: the two or three heaviest chromatic bins and
-the heaviest achromatic one, as hex swatches), so "the same dominant colour
+per selected photo with its thumbnail, and for each a row per **top color**
+of that photo (`topColors`: the two or three heaviest chromatic bins and
+the heaviest achromatic one, as hex swatches), so "the same dominant color
 as that photo" is one click and survives the photo's deletion.
 `Library::similarCandidates` gains a `colors` list per candidate for this.
 A typed `#` filters to hex. After a chip exists, `@` offers the tiers valid
@@ -459,7 +457,7 @@ text that list `is:, album:, cat:, like:` gain `color:`.
 - `omapic query 'color:pink@accent -is:fav'` works through the shared
   engine; the path form fingerprints a file outside the library on the fly
   and the query reads as a literal.
-- `--explain` prints, per Colour node, the reference (name with its hex,
+- `--explain` prints, per Color node, the reference (name with its hex,
   hex, or file name and prefix, or "literal signature"), and the tier with
   its threshold ("tier most (at least half the frame)"). The pending
   sentence is unchanged and still printed once per query, since the count
@@ -467,7 +465,7 @@ text that list `is:, album:, cat:, like:` gain `color:`.
   no `color:` term whatever its reference. `--strict` treats it as the error
   it already is.
 - `--json` / `--jsonl` gain `color: {"share": 0.62, "tier": "most"}` per
-  row when the query holds exactly one Colour node, beside `similarity` when
+  row when the query holds exactly one Color node, beside `similarity` when
   there is also exactly one Similar node: the share (two decimals) and the
   tightest coverage tier it clears, or null below `any`. Whether the row is
   also an `accent` follows from `share` and the thresholds, so it is not
@@ -479,7 +477,7 @@ text that list `is:, album:, cat:, like:` gain `color:`.
   (`all` for the coverage tiers, `name,hex` for `accent`), which is what
   completion reads.
 - `omapic colors <file>…` (`colours` accepted) prints, per file, each name's
-  share as a percentage and the top colours as hex, one line each; `--json`
+  share as a percentage and the top colors as hex, one line each; `--json`
   / `--jsonl` give `{path, shares: {name: share}, top: [hex]}`; `--literal`
   prints the signature literal instead, for scripts that build queries, as
   `phash` prints the pHash literal. This is the calibration tool as much as
@@ -494,45 +492,45 @@ text that list `is:, album:, cat:, like:` gain `color:`.
 ### README
 
 - A row in the OQL table for `color:<ref>[@tier]` with the three reference
-  forms, the coverage tiers and `accent`, and the one-line note that colour
+  forms, the coverage tiers and `accent`, and the one-line note that color
   means coverage of the frame.
 - The name list, in one line.
 - A CLI example, the `color` JSON field, `predicates color` and the `colors`
   subcommand.
 - Under Library compatibility: the upgrade pass decodes every photo once
-  more to add the colour signature, under the same status-bar label.
+  more to add the color signature, under the same status-bar label.
 
 ### Tests
 
-- `tst_colour`: bin geometry is a bijection (every index has a centre, every
-  centre bins to its index); soft binning sums to 1 per pixel; a signature
+- `tst_color`: bin geometry is a bijection (every index has a center, every
+  center bins to its index); soft binning sums to 1 per pixel; a signature
   sums to 255; the chroma floor sends low-chroma pixels to achromatic bins
-  whatever their hue; `share` of a pure colour against its own name is 1
+  whatever their hue; `share` of a pure color against its own name is 1
   within rounding and against a far name is 0; `intersection` is symmetric,
   1 for identical signatures; the tier rule including the `accent` band, a
   share exactly on a threshold, and the null signature; the literal
-  round-trips; every alias resolves to its name; `topColours` order.
+  round-trips; every alias resolves to its name; `topColors` order.
 - `tst_perceptualhash`: synthetic images. A flat pink frame scores `all`
   for `pink`; a frame four-fifths white with a one-fifth beige patch scores
   `accent` for `beige` and `most` for `white`; a JPEG re-encode and a 50 %
   resize of a plasma image score `all` against the original; a mirror and a
-  centred square crop score at least `most`; a grey conversion scores below
-  `most` against the colour original (the `-color:` idiom's guarantee);
+  centered square crop score at least `most`; a gray conversion scores below
+  `most` against the color original (the `-color:` idiom's guarantee);
   two different plasma images score below `most`.
 - `tst_oql`: parse, format and JSON round-trip for every reference form,
-  alias canonicalisation, `colour:` accepted and written as `color:`, 3-digit
+  alias canonicalization, `colour:` accepted and written as `color:`, 3-digit
   hex expansion, the `#` length rule's errors (16 digits included),
   `@accent` on a photo reference and on a literal rejected with four tiers
   listed, unknown tier lists five, unknown name suggests, default `most`
   omitted on format, literal fallback when the photo is gone, equality rules,
   tokenizer fields including `swatch` and the tier, `usesSimilarity` (or its
-  successor) true for a Colour node.
+  successor) true for a Color node.
 - Evaluation: no-signature photo never matches and matches the negation;
   composition with `like:`, tags, NOT, OR and album references;
   `likeTermReachesEverySurface` gains a `color:` term.
 - Database: the additive upgrade; the widened pass selection fills only the
   missing column on a schema-19 library and skips both sentinels;
-  `setPhotoFingerprints` round-trips the blob and writes the colour sentinel
+  `setPhotoFingerprints` round-trips the blob and writes the color sentinel
   alone for a row that already has a pHash; `missingFingerprintCount` counts
   a row missing either product once; snapshot restore; in-place edit nulls
   all three; rescan's retry resets both sentinels.
@@ -544,7 +542,7 @@ text that list `is:, album:, cat:, like:` gain `color:`.
 - Query builder (offscreen): Similar colors applies the query without the
   dialog; the chip shows a swatch for a name and a thumbnail for a photo; the
   popover lists five rows for a name and four for a photo; typing `color:`
-  offers names with swatches and a selected photo's top colours as hex rows;
+  offers names with swatches and a selected photo's top colors as hex rows;
   `@` after a photo chip does not offer `accent`.
 
 ## Left to the builder
@@ -552,18 +550,18 @@ text that list `is:, album:, cat:, like:` gain `color:`.
 - The exact bin layout within 64–96 bins, the soft-binning kernel, the
   chroma floor and the hex radius.
 - The name regions' numbers. The names and aliases are the contract; the
-  regions are calibrated against the XKCD survey and a labelled sample
+  regions are calibrated against the XKCD survey and a labeled sample
   before the constants are fixed, using `omapic colors` on a real library.
 - The lower edge of the `accent` band, `some` or `any`, decided by looking
   at what the lower bound sweeps in on real photos. A red scarf covering a
-  twentieth of a grey coat is the test case for `any`; a beige patch covering
+  twentieth of a gray coat is the test case for `any`; a beige patch covering
   a fifth of a white room must be an accent either way.
 - Whether `most` for a name means at least half the frame (the plain reading
-  of the word, chosen here) or the largest colour in the palette. Half the
-  frame means a busy frame has no `most` colour and answers only at `some`,
+  of the word, chosen here) or the largest color in the palette. Half the
+  frame means a busy frame has no `most` color and answers only at `some`,
   which may be fine.
 - Whether photo-to-photo intersection down-weights the achromatic bins. Dark
-  and grey bins carry a lot of mass in ordinary photos, so two unrelated
+  and gray bins carry a lot of mass in ordinary photos, so two unrelated
   night shots can overlap around 0.4 on shared black alone; that is not
   wrong, but it weakens `some` for photo references. Decide after measuring.
 - How the token carries two tier types, and whether the model exposes one
