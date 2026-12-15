@@ -8,13 +8,20 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QImage>
 #include <QSet>
 #include <QSize>
+#include <QThread>
+#include <QThreadPool>
+#include <QtConcurrent>
 
+#include "fingerprint.h"
 #include "mediascan.h"
+#include "perceptualhash.h"
 #include "photo.h"
 #include "photometadata.h"
 #include "sidecar.h"
+#include "thumbcache.h"
 
 namespace {
 
@@ -150,6 +157,43 @@ void LibraryWorker::resampleHashes()
         }
     }
     emit resampleFinished(changed);
+}
+
+void LibraryWorker::fingerprintPass()
+{
+    const QVector<QPair<int, QString>> todo = m_db.photosMissingFingerprints();
+    if (todo.isEmpty()) {
+        emit fingerprintPassFinished(false);
+        return;
+    }
+    const int total = todo.size();
+    emit progress(tr("Fingerprinting photos…"), 0, total);
+
+    // Decoding dominates, so it runs on every core (the thumbnail provider's
+    // pattern) while this thread only writes. The cached grid thumbnail is read
+    // in preference to the original when it is large enough. Results land in
+    // one transaction per chunk, so a like: query mid-pass sees the photos done
+    // so far and a crash costs at most one chunk.
+    const QString cacheDir = thumbcache::defaultDir();
+    QThreadPool pool;
+    pool.setMaxThreadCount(qMax(1, QThread::idealThreadCount()));
+    constexpr int kChunk = 64;
+    int done = 0;
+    for (int start = 0; start < total; start += kChunk) {
+        const QVector<QPair<int, QString>> chunk = todo.mid(start, kChunk);
+        const QVector<QPair<int, fingerprint::Set>> results = QtConcurrent::blockingMapped(
+            &pool, chunk, [cacheDir](const QPair<int, QString> &pr) {
+                const QImage img = perceptualhash::decodeForFingerprint(pr.second, isVideoPath(pr.second), cacheDir);
+                return qMakePair(pr.first, img.isNull() ? fingerprint::Set() : perceptualhash::hashSet(img));
+            });
+        m_db.beginTransaction();
+        for (const auto &r : results)
+            m_db.setPhotoFingerprints(r.first, r.second); // an empty set stores the unreadable sentinel
+        m_db.commitTransaction();
+        done += chunk.size();
+        emit progress(tr("Fingerprinting photos…"), done, total);
+    }
+    emit fingerprintPassFinished(true);
 }
 
 void LibraryWorker::importDirectory(const QString &root)
@@ -315,6 +359,7 @@ void LibraryWorker::rescan(int retentionDays)
                 m_db.supersedeHash(r.hash, newHash); // carry archived tags forward
                 m_db.setPhotoHash(r.id, newHash);
                 m_db.applyContentTags(r.id, newHash);
+                m_db.clearPhotoFingerprints(r.id); // new pixels: the pass that follows recomputes them
                 // An edit (a crop or rotation) can change the orientation.
                 const QSize sz = readDisplaySize(r.path, isVideoPath(r.path));
                 m_db.setPhotoDimensions(r.id, sz.isValid() ? sz.width() : 0,
@@ -349,6 +394,12 @@ void LibraryWorker::rescan(int retentionDays)
             m_db.setPhotoDimensions(pr.first, sz.width(), sz.height());
             changed = true; // an orientation tag appeared
         }
+    }
+    // Likewise a file the fingerprint pass could not decode: once it exists
+    // again, hand it back to the pass. Nothing visible changes here.
+    for (const auto &pr : m_db.photosWithUnreadableFingerprints()) {
+        if (QFile::exists(pr.second))
+            m_db.clearPhotoFingerprints(pr.first);
     }
 
     // Whatever stayed missing (not a move) is gone: drop the row. Tags remain in

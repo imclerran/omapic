@@ -14,6 +14,7 @@
 #include <QImage>
 #include <QImageReader>
 #include <QImageWriter>
+#include <QPainter>
 #include <QProcess>
 #include <QSize>
 #include <QStandardPaths>
@@ -23,6 +24,7 @@
 #include <QTemporaryDir>
 
 #include "database.h"
+#include "fingerprint.h"
 #include "libraryworker.h"
 #include "photo.h"
 #include "photometadata.h"
@@ -58,6 +60,10 @@ private slots:
     void inPlaceEditRecomputesAutoTags();
     void migrationBackfillsDimensions();
     void rescanRetriesUnreadableDimensions();
+    void importLeavesFingerprintsToThePass();
+    void inPlaceEditResetsFingerprints();
+    void unreadableIsRetriedWhenFileAppears();
+    void passSkipsUnreadableDimensionRows();
 
 private:
     QString pics() const { return m_dir->filePath(QStringLiteral("pics")); }
@@ -71,6 +77,12 @@ private:
     QStringList autoTagsOf(const QString &path);
     // Names of the user categories in the library.
     QStringList categoryNames();
+    // Fingerprint state read through a fresh verify connection.
+    int missingFingerprints();
+    fingerprint::Set fingerprintsOf(const QString &path);
+    int idOf(const QString &path);
+    // A PNG with structure (a gradient and a shape), so its fingerprint is not zero.
+    static void writeScene(const QString &path, int w, int h, const QColor &accent, const char *format = "PNG");
 
     QTemporaryDir *m_dir = nullptr;
     LibraryWorker *m_worker = nullptr;
@@ -644,6 +656,147 @@ void TestImport::rescanRetriesUnreadableDimensions()
     m_worker->rescan(0);
     QCOMPARE(spy.takeFirst().at(0).toBool(), true);
     QCOMPARE(autoTagsOf(p), (QStringList{QStringLiteral("photo"), QStringLiteral("portrait")}));
+}
+
+int TestImport::missingFingerprints()
+{
+    int n = -1;
+    {
+        Database db;
+        if (db.open(dbFile(), QStringLiteral("verify_fp_count")))
+            n = db.missingFingerprintCount();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("verify_fp_count"));
+    return n;
+}
+
+fingerprint::Set TestImport::fingerprintsOf(const QString &path)
+{
+    fingerprint::Set set;
+    {
+        Database db;
+        if (db.open(dbFile(), QStringLiteral("verify_fp"))) {
+            for (const Photo &p : db.loadPhotos()) {
+                if (p.path == path) {
+                    set = p.fingerprints;
+                    break;
+                }
+            }
+        }
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("verify_fp"));
+    return set;
+}
+
+int TestImport::idOf(const QString &path)
+{
+    int id = -1;
+    {
+        Database db;
+        if (db.open(dbFile(), QStringLiteral("verify_id"))) {
+            for (const Photo &p : db.loadPhotos())
+                if (p.path == path)
+                    id = p.id;
+        }
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("verify_id"));
+    return id;
+}
+
+void TestImport::writeScene(const QString &path, int w, int h, const QColor &accent, const char *format)
+{
+    QImage img(w, h, QImage::Format_RGB32);
+    QPainter p(&img);
+    QLinearGradient g(0, 0, w, h);
+    g.setColorAt(0.0, Qt::white);
+    g.setColorAt(1.0, Qt::black);
+    p.fillRect(img.rect(), g);
+    p.setPen(Qt::NoPen);
+    p.setBrush(accent);
+    p.drawEllipse(QRectF(w * 0.1, h * 0.15, w * 0.3, h * 0.4));
+    p.end();
+    QVERIFY(img.save(path, format));
+}
+
+void TestImport::importLeavesFingerprintsToThePass()
+{
+    const QString a = pics() + QStringLiteral("/a.png");
+    writeScene(a, 300, 200, Qt::red);
+    m_worker->importDirectory(pics());
+    QCOMPARE(missingFingerprints(), 1); // import did not fingerprint
+    QVERIFY(fingerprintsOf(a).isNull());
+
+    QSignalSpy spy(m_worker, &LibraryWorker::fingerprintPassFinished);
+    QSignalSpy progress(m_worker, &LibraryWorker::progress);
+    m_worker->fingerprintPass();
+    QCOMPARE(spy.takeFirst().at(0).toBool(), true);
+    QCOMPARE(missingFingerprints(), 0);
+    QCOMPARE(fingerprintsOf(a).count, 6);
+    QVERIFY(fingerprintsOf(a).h[0] != 0);
+    QVERIFY(!progress.isEmpty());
+    QCOMPARE(progress.first().at(0).toString(), QStringLiteral("Fingerprinting photos…"));
+
+    m_worker->fingerprintPass(); // nothing left: no change reported
+    QCOMPARE(spy.takeFirst().at(0).toBool(), false);
+}
+
+void TestImport::inPlaceEditResetsFingerprints()
+{
+    const QString p = pics() + QStringLiteral("/edit.png");
+    writeScene(p, 300, 200, Qt::red);
+    m_worker->importDirectory(pics());
+    m_worker->fingerprintPass();
+    const fingerprint::Set before = fingerprintsOf(p);
+    QCOMPARE(before.count, 6);
+
+    QTest::qSleep(1100); // a distinct mtime second
+    writeScene(p, 200, 300, Qt::blue); // different bytes, size and picture
+    m_worker->rescan(0);
+    QCOMPARE(missingFingerprints(), 1); // the rescan only made the row eligible
+    QVERIFY(fingerprintsOf(p).isNull());
+    m_worker->fingerprintPass();
+    const fingerprint::Set after = fingerprintsOf(p);
+    QCOMPARE(after.count, 6);
+    QVERIFY(after.h[0] != before.h[0]);
+}
+
+void TestImport::unreadableIsRetriedWhenFileAppears()
+{
+    const QString p = pics() + QStringLiteral("/late.png");
+    writeScene(p, 300, 200, Qt::red);
+    m_worker->importDirectory(pics());
+    m_worker->fingerprintPass();
+    { Database db; QVERIFY(db.open(dbFile(), QStringLiteral("zero_fp"))); // pretend the decode failed
+      db.setPhotoFingerprints(idOf(p), fingerprint::Set());
+      QCOMPARE(db.photosWithUnreadableFingerprints().size(), 1); }
+    QSqlDatabase::removeDatabase(QStringLiteral("zero_fp"));
+    QCOMPARE(missingFingerprints(), 0); // the sentinel is not pending
+    m_worker->fingerprintPass();
+    QVERIFY(fingerprintsOf(p).isNull()); // and the pass leaves it alone
+
+    m_worker->rescan(0); // the file exists: the retry resets it for the pass
+    QCOMPARE(missingFingerprints(), 1);
+    m_worker->fingerprintPass();
+    QCOMPARE(fingerprintsOf(p).count, 6);
+}
+
+void TestImport::passSkipsUnreadableDimensionRows()
+{
+    const QString p = pics() + QStringLiteral("/empty.jpg");
+    writeFile(p, QByteArray()); // unreadable: width stored as 0 at import
+    m_worker->importDirectory(pics());
+    QCOMPARE(missingFingerprints(), 0);
+    QSignalSpy spy(m_worker, &LibraryWorker::fingerprintPassFinished);
+    m_worker->fingerprintPass();
+    QCOMPARE(spy.takeFirst().at(0).toBool(), false); // not touched
+    QVERIFY(fingerprintsOf(p).isNull());
+
+    QTest::qSleep(1100);
+    writeScene(p, 300, 200, Qt::red, "JPEG"); // the real file arrives
+    m_worker->rescan(0); // dimensions retried, so the row enters the pass's window
+    QCOMPARE(missingFingerprints(), 1);
+    m_worker->fingerprintPass();
+    QCOMPARE(fingerprintsOf(p).count, 6);
 }
 
 QTEST_GUILESS_MAIN(TestImport)

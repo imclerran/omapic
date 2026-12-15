@@ -389,6 +389,7 @@ signals:
     void requestFacetTags(const QString &folderScope, const QList<int> &selected, bool matchAll,
                           const QList<int> &scopeIds, bool scoped);
     void requestResample();
+    void requestFingerprintPass();
 
 private:
     // How to set the desktop wallpaper, resolved once at startup. Omarchy's own
@@ -453,6 +454,10 @@ private:
     void onImportFinished(const QString &root);
     void onRescanFinished(bool changed);
     void onResampleFinished(bool changed);
+    // Queue the worker's fingerprint pass behind whatever it is doing, with the
+    // non-modal status bar, when any photo is still missing its fingerprints.
+    void startFingerprintPass();
+    void onFingerprintPassFinished(bool changed);
     void onImplicationsExpanded();
     void onAliasCreated();
     void onTagJobFinished();

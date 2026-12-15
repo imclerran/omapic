@@ -159,6 +159,8 @@ Library::Library(QObject *parent)
     connect(m_worker, &LibraryWorker::facetTagsReady, this, &Library::onFacetTagsReady);
     connect(this, &Library::requestResample, m_worker, &LibraryWorker::resampleHashes);
     connect(m_worker, &LibraryWorker::resampleFinished, this, &Library::onResampleFinished);
+    connect(this, &Library::requestFingerprintPass, m_worker, &LibraryWorker::fingerprintPass);
+    connect(m_worker, &LibraryWorker::fingerprintPassFinished, this, &Library::onFingerprintPassFinished);
     m_workerThread.start();
 
     // Build the filter sidebar off-thread now that the worker is wired up, so the
@@ -194,6 +196,11 @@ Library::Library(QObject *parent)
         beginBusy(tr("Optimizing media hashes…"), /*modal=*/false);
         emit requestResample();
     }
+
+    // Perceptual fingerprints for like: — the first launch after upgrading, and
+    // any photo an earlier pass never reached. Queued behind the jobs above on
+    // the worker, non-modal, so the gallery stays usable while it runs.
+    startFingerprintPass();
 }
 
 Library::~Library()
@@ -290,6 +297,7 @@ void Library::onImportFinished(const QString &root)
     refreshTags();
     endBusy(/*modal=*/false); // import reports in the status bar
     emit foldersChanged();
+    startFingerprintPass(); // the new rows' fingerprints, behind the import
 }
 
 void Library::rescan()
@@ -314,6 +322,27 @@ void Library::onRescanFinished(bool changed)
     endBusy(/*modal=*/false); // rescan reports in the status bar
     emit foldersChanged(); // also refreshes the remembered-removed stat (see ctor)
     scheduleSidecarFlush(); // flush anything queued before the rescan, if auto-write is on
+    startFingerprintPass(); // rows the rescan added or reset (in-place edits, unreadable retries)
+}
+
+void Library::startFingerprintPass()
+{
+    if (m_db.missingFingerprintCount() <= 0)
+        return;
+    // The label must match the phase string the worker emits through progress(),
+    // which replaces the status text once the pass starts reporting.
+    beginBusy(tr("Fingerprinting photos…"), /*modal=*/false);
+    emit requestFingerprintPass();
+}
+
+void Library::onFingerprintPassFinished(bool changed)
+{
+    // The pass only wrote fingerprint columns; reload so the model rows carry
+    // their sets (the setPhotos guard compares them) and a like: query applied
+    // mid-pass sees every photo.
+    if (changed)
+        m_photos->setPhotos(m_db.loadPhotos());
+    endBusy(/*modal=*/false); // reported in the status bar
 }
 
 void Library::onResampleFinished(bool changed)

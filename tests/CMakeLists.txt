@@ -6,7 +6,7 @@
 # a second static library so the tests can link them directly, without the QML
 # engine or any GUI. Run them with `ctest` from the build directory.
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Test Core Sql Qml Gui Quick QuickControls2)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Test Core Sql Qml Gui Quick QuickControls2 Concurrent)
 find_package(exiv2 REQUIRED) # the sidecar reader parses XMP via exiv2
 
 # The pure-logic sources under test. Kept in sync by hand with CMakeLists.txt's
@@ -28,7 +28,7 @@ set_target_properties(omapic_logic PROPERTIES AUTOMOC ON)
 target_include_directories(omapic_logic PUBLIC ${CMAKE_SOURCE_DIR}/src)
 # Qt6::Qml is only needed because the model headers carry QML_ELEMENT macros;
 # the tests never spin up a QML engine.
-target_link_libraries(omapic_logic PUBLIC omapic-core Qt6::Core Qt6::Sql Qt6::Qml Qt6::Gui Exiv2::exiv2lib)
+target_link_libraries(omapic_logic PUBLIC omapic-core Qt6::Core Qt6::Sql Qt6::Qml Qt6::Gui Qt6::Concurrent Exiv2::exiv2lib)
 
 # Each test is a standalone QTEST_GUILESS_MAIN executable registered with CTest.
 function(omapic_add_test name)

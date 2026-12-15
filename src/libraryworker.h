@@ -41,11 +41,17 @@ public slots:
                        const QList<int> &scopeIds, bool scoped);
     // Re-fingerprint large whole-file-hashed files with the sampled scheme.
     void resampleHashes();
+    // Compute the perceptual fingerprint set (like:) for every photo still
+    // missing one: decode on a thread pool, write in batches. Emits
+    // progress("Fingerprinting photos…", done, total) and
+    // fingerprintPassFinished(changed), changed == false when nothing was pending.
+    void fingerprintPass();
 
 signals:
     void progress(const QString &phase, int done, int total); // total <= 0 means indeterminate
     void facetTagsReady(const QVector<TagInfo> &tags);
     void resampleFinished(bool changed); // changed == false when no hash was rewritten
+    void fingerprintPassFinished(bool changed); // changed == false when no row was pending
     void migrationFinished(bool changed); // changed == false when the backfill was a no-op
     void importFinished(const QString &root);
     void rescanFinished(bool changed); // changed == false when nothing displayable moved
