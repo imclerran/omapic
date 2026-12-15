@@ -307,7 +307,35 @@ The four coverage tiers nest. `accent` is a band: the color is present at a
 visible share without being what the frame is mostly made of. The words are
 the contract; the thresholds are constants in `color.h`, free to change.
 `@accent` after a photo reference or a literal is a parse error listing the
-four valid tiers; an unknown tier after a name or hex lists all five.
+valid tiers; an unknown tier after a name or hex lists all of them.
+
+*Calibration gate.* The thresholds above are starting points and are not
+fixed until they pass a measurement on a real library of reasonable size
+and variety (not the synthetic test sets). The `like:` spec justified its
+ceiling with a binomial false-match estimate; histogram overlap has no such
+closed form, so it is measured instead. Two distributions are collected:
+the intersection score over ten thousand random photo pairs, which is the
+background level for photo references, and each name's share across every
+photo, which is the background for names. The thresholds must then satisfy
+two rules, checked per reference kind:
+
+1. **Adjacent tiers are distinguishable.** For a random reference, each
+   tier matches at least twice as much of the library as the tier above
+   it.
+2. **The loosest tier still excludes most of the library.** `any` matches
+   less than half of an unrelated library for a random reference.
+
+A tier that cannot meet the rules for a reference kind is **dropped for
+that kind**, never rescued by moving its number: dropping is visible and
+explainable, while a shifted threshold makes one word mean different
+shares for different references, which the single scale exists to avoid.
+The expected outcome is all tiers surviving for names and hex, whose
+background sits near zero, and possibly `any` and `some` falling away for
+photo references. The popover lists tiers per reference and the parser
+already rejects a tier a reference does not take, so the UI and the
+language absorb either outcome. The measurement scripts and the resulting
+distributions are committed beside the plan as calibration notes, so a
+later retuning starts from data.
 
 **Color names.** The eleven basic color terms plus three that photo
 libraries lean on. Each is a soft region in OKLCH, not a point and not a
@@ -609,5 +637,6 @@ text that list `is:, album:, cat:, like:` gain `color:`.
   wrong, but it weakens `some` for photo references. Decide after measuring.
 - How the token carries two tier types, and whether the model exposes one
   role or two for the stored products.
-- The four coverage thresholds, retuned after trying real libraries. The
-  words are the contract; the numbers are not.
+- The four coverage thresholds, set by the calibration gate above on a real
+  library, and which tiers survive it for photo references. The words are
+  the contract; the numbers are not.
