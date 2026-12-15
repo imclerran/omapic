@@ -20,7 +20,6 @@ color:pink                        photos that are mostly pink
 color:pink@accent                 photos with a pink patch that is not the main color
 color:#1e1e2e@most color:teal@accent      wallpapers that already fit a dark theme with a teal accent
 color:3fa9c2                      photos whose palette largely agrees with that photo's
-like:3fa9c2@close -color:3fa9c2   edits of that photo that no longer share its grade
 ```
 
 Color here means **coverage**: the share of the frame whose pixels read as
@@ -62,9 +61,8 @@ where such words could later be added as regions.
 
 ## Anti-goals
 
-- A color tier that silently changes what a `like:` tier finds. A
-  black-and-white conversion stays at `like:…@close`; `-color:` is how a
-  query asks about the grade.
+- A color tier that silently changes what a `like:` tier finds. Whatever
+  `like:…@close` matches today, it matches after this change.
 - Tiers whose adjacent steps are indistinguishable in results. If `some` and
   `any` cannot be told apart on a real library, one of them goes.
 - A `color:<photo>` term that breaks when its reference is deleted. The
@@ -114,7 +112,7 @@ gate inside it either kills those matches or needs an opt-out. And the
 interesting color question runs the other way, different pictures that
 share a palette, which no Hamming tier of `like:` can express. A separate
 predicate gives both axes and lets AND combine them:
-`like:3fa9c2@close color:3fa9c2` is "same picture, same grade".
+`like:3fa9c2@close color:3fa9c2` is "the same picture with the same palette".
 
 ### Signature
 
@@ -275,7 +273,7 @@ both.
 
 | tier | share of frame (starting thresholds) | photo reference | name or hex |
 |---|---|---|---|
-| `all` | ≥ 0.8 | same grade: a copy or a re-encode | the frame is that color |
+| `all` | ≥ 0.8 | the same palette in the same proportions | the frame is that color |
 | `most` | ≥ 0.5 | shares most of its palette | mostly that color |
 | `some` | ≥ 0.15 | overlapping palettes | a clear area of it |
 | `any` | ≥ 0.05 | a passing color resemblance | a visible trace of it |
@@ -429,7 +427,7 @@ the live count per row, with details in the builder's register:
 
 | tier | detail (name or hex) | detail (photo) |
 |---|---|---|
-| `all` | the whole frame | same grade |
+| `all` | the whole frame | the same palette |
 | `most` | mostly this color | shares most of its palette |
 | `some` | a clear area | overlapping palettes |
 | `any` | a visible trace | a passing resemblance |
@@ -514,9 +512,8 @@ text that list `is:, album:, cat:, like:` gain `color:`.
   for `pink`; a frame four-fifths white with a one-fifth beige patch scores
   `accent` for `beige` and `most` for `white`; a JPEG re-encode and a 50 %
   resize of a plasma image score `all` against the original; a mirror and a
-  centered square crop score at least `most`; a gray conversion scores below
-  `most` against the color original (the `-color:` idiom's guarantee);
-  two different plasma images score below `most`.
+  centered square crop score at least `most`; two different plasma images
+  score below `most`.
 - `tst_oql`: parse, format and JSON round-trip for every reference form,
   alias canonicalization, `colour:` accepted and written as `color:`, 3-digit
   hex expansion, the `#` length rule's errors (16 digits included),
