@@ -33,6 +33,17 @@ struct Set {
     int count = 0; // 0 = none, 1 = full frame only (a # literal), 6 = complete
     bool isNull() const { return count == 0; }
     quint64 full() const { return h[0]; }
+    bool operator==(const Set &o) const
+    {
+        if (count != o.count)
+            return false;
+        for (int i = 0; i < count; ++i) {
+            if (h[i] != o.h[i])
+                return false;
+        }
+        return true;
+    }
+    bool operator!=(const Set &o) const { return !(*this == o); }
 };
 
 enum class Tier { Same, Near, Close, Related, Loose };

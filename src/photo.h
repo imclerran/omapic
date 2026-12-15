@@ -12,6 +12,7 @@
 #include <QString>
 #include <QStringList>
 
+#include "fingerprint.h"
 #include "oql.h"
 
 // True when `path` names a video file we treat as playable. Keep this list in
@@ -54,6 +55,10 @@ struct Photo {
     QSet<int> tagIds;
     QStringList tagNames;
     QStringList autoTagNames;
+    // The perceptual fingerprint set behind OQL's like: (schema v19). Empty
+    // until the worker's fingerprint pass reaches the photo, or when its file
+    // was unreadable; either way the photo matches no like: term.
+    fingerprint::Set fingerprints;
     // Accent-/case-folded concatenation of the file name and tag names, built by
     // PhotoModel for the gallery search so filtering doesn't re-fold every row on
     // every keystroke. Not populated by the database layer.
@@ -70,7 +75,7 @@ struct Photo {
             && isVideo == o.isVideo && takenAt == o.takenAt
             && isDuplicate == o.isDuplicate && favorite == o.favorite
             && tagIds == o.tagIds && tagNames == o.tagNames
-            && autoTagNames == o.autoTagNames;
+            && autoTagNames == o.autoTagNames && fingerprints == o.fingerprints;
     }
     bool operator!=(const Photo &o) const { return !(*this == o); }
 };
@@ -175,6 +180,11 @@ struct PhotoRowSnapshot {
     qint64 size = 0;
     int width = -1;  // display size; -1 = column NULL (not yet read)
     int height = -1;
+    // The fingerprint columns as stored: hasPhash false = both NULL (pending);
+    // phash 0 with an empty phashSet = the file was unreadable.
+    bool hasPhash = false;
+    quint64 phash = 0;
+    QByteArray phashSet;
 };
 
 // One photo carrying a tag, as a candidate for that tag's sample thumbnails

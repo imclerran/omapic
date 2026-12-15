@@ -42,6 +42,7 @@ private slots:
     void normalizesQuotesAndWhitespaceInNames();
     void upgradesToV17ConvertsSmartAlbumsToQueries();
     void upgradesToV18AddsDimensionsAndAutoTags();
+    void upgradesToV19AddsFingerprintColumns();
 
 private:
     // Count rows in orphaned_hashes matching `hash` (-1 if the table is absent).
@@ -587,7 +588,7 @@ void TestSchema::upgradesToV18AddsDimensionsAndAutoTags()
         {
             Database db;
             QVERIFY(db.open(dbPath(), QStringLiteral("c_v18")));
-            QCOMPARE(readUserVersion(dbPath()), 18);
+            QCOMPARE(readUserVersion(dbPath()), Database::currentSchemaVersion());
             QVERIFY(db.autoCategoryId() > 0);
             QCOMPARE(db.autoTagIds().size(), 5);
             QVERIFY(db.isAutoTag(db.autoTagId(autotags::Kind::Square)));
@@ -600,6 +601,36 @@ void TestSchema::upgradesToV18AddsDimensionsAndAutoTags()
             QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 1);
         }
         QSqlDatabase::removeDatabase(QStringLiteral("c_v18"));
+    }
+    QVERIFY(backupFiles().isEmpty()); // additive: no backup written
+}
+
+void TestSchema::upgradesToV19AddsFingerprintColumns()
+{
+    { Database db; QVERIFY(db.open(dbPath(), QStringLiteral("c_v19_seed"))); }
+    QSqlDatabase::removeDatabase(QStringLiteral("c_v19_seed"));
+    execRaw(dbPath(), QStringLiteral(
+        "ALTER TABLE photos DROP COLUMN phash; ALTER TABLE photos DROP COLUMN phash_set;"
+        "INSERT INTO photos(path, added_at, width, height) VALUES ('/p/sized.jpg', 1, 40, 30);"
+        "INSERT INTO photos(path, added_at, width, height) VALUES ('/p/broken.jpg', 2, 0, 0);"
+        "INSERT INTO photos(path, added_at) VALUES ('/p/unsized.jpg', 3);"
+        "PRAGMA user_version = 18;"));
+    for (int pass = 0; pass < 2; ++pass) { // second open: idempotent
+        {
+            Database db;
+            QVERIFY(db.open(dbPath(), QStringLiteral("c_v19")));
+            QCOMPARE(readUserVersion(dbPath()), 19);
+            QCOMPARE(Database::currentSchemaVersion(), 19);
+            QSqlQuery q(QSqlDatabase::database(QStringLiteral("c_v19")));
+            QVERIFY(q.exec(QStringLiteral("SELECT phash, phash_set FROM photos LIMIT 1")));
+            // Every legacy row awaits the pass except the one whose file was unreadable.
+            QCOMPARE(db.missingFingerprintCount(), 2);
+            const auto missing = db.photosMissingFingerprints();
+            QCOMPARE(missing.size(), 2);
+            QVERIFY(missing[0].second != QStringLiteral("/p/broken.jpg"));
+            QVERIFY(missing[1].second != QStringLiteral("/p/broken.jpg"));
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("c_v19"));
     }
     QVERIFY(backupFiles().isEmpty()); // additive: no backup written
 }

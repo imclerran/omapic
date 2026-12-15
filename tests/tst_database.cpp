@@ -15,6 +15,7 @@
 #include <QTemporaryFile>
 
 #include "database.h"
+#include "fingerprint.h"
 #include "oql.h"
 
 // The SQLite layer holds every persistence rule in the app — tag identity,
@@ -45,6 +46,14 @@ private slots:
     void autoTagsStayOutOfArchiveAndSidecar();
     void autoTagsRefuseMutation();
     void vocabularyAndContextCarryAutoTags();
+
+    // Perceptual fingerprints (schema v19)
+    void fingerprintsRoundTrip();
+    void unreadableAndClear();
+    void missingSkipsUnreadableDimensions();
+    void prefixLookupCoversSampledHashes();
+    void uniqueHashPrefixLengthens();
+    void snapshotCarriesFingerprints();
 
     // Smart albums (saved queries)
     void createSmartAlbumValidatesAndRoundTrips();
@@ -1938,6 +1947,173 @@ void TestDatabase::setPhotoDimensionsReplacesAutoTags()
     m_db->setPhotoDimensions(video, 1080, 1080);
     QVERIFY(m_db->photoTagIds(video).contains(m_db->autoTagId(autotags::Kind::Video)));
     QVERIFY(m_db->photoTagIds(video).contains(m_db->autoTagId(autotags::Kind::Square)));
+}
+
+namespace {
+
+fingerprint::Set sixSet(quint64 seed)
+{
+    fingerprint::Set s;
+    s.count = 6;
+    for (int i = 0; i < 6; ++i)
+        s.h[i] = seed * quint64(i + 1) ^ (quint64(i) << 60);
+    return s;
+}
+
+} // namespace
+
+// --- Perceptual fingerprints -------------------------------------------------
+
+void TestDatabase::fingerprintsRoundTrip()
+{
+    const int photo = m_db->insertPhoto(QStringLiteral("/p/a.jpg"), QStringLiteral("3fa9c2d1e0aa"));
+    QCOMPARE(m_db->missingFingerprintCount(), 1);
+    QVERIFY(m_db->photoFingerprints(photo).isNull());
+
+    // A high-bit full frame must survive the signed INTEGER column.
+    fingerprint::Set set = sixSet(0x9F00000000000001ULL);
+    set.h[0] = 0xFFFFFFFFFFFFFFF0ULL;
+    m_db->setPhotoFingerprints(photo, set);
+    QCOMPARE(m_db->missingFingerprintCount(), 0);
+    const fingerprint::Set back = m_db->photoFingerprints(photo);
+    QCOMPARE(back.count, 6);
+    for (int i = 0; i < 6; ++i)
+        QCOMPARE(back.h[i], set.h[i]);
+    QVERIFY(back == set);
+
+    const QVector<Photo> rows = m_db->loadPhotos(false);
+    QCOMPARE(rows.size(), 1);
+    QVERIFY(rows[0].fingerprints == set);
+    Photo changed = rows[0];
+    changed.fingerprints.h[3] ^= 1;
+    QVERIFY(changed != rows[0]); // the model's reload guard sees a fingerprint change
+
+    // A legitimately zero full frame (a flat image) with a complete set is not
+    // the unreadable sentinel.
+    fingerprint::Set flat = sixSet(7);
+    flat.h[0] = 0;
+    m_db->setPhotoFingerprints(photo, flat);
+    QCOMPARE(m_db->photoFingerprints(photo).count, 6);
+    QVERIFY(m_db->photosWithUnreadableFingerprints().isEmpty());
+}
+
+void TestDatabase::unreadableAndClear()
+{
+    const int photo = m_db->insertPhoto(QStringLiteral("/p/a.jpg"), QStringLiteral("H1"));
+    m_db->setPhotoFingerprints(photo, fingerprint::Set()); // count 0: unreadable
+    QVERIFY(m_db->photoFingerprints(photo).isNull());
+    QCOMPARE(m_db->missingFingerprintCount(), 0);
+    QVERIFY(m_db->photosMissingFingerprints().isEmpty());
+    const auto unreadable = m_db->photosWithUnreadableFingerprints();
+    QCOMPARE(unreadable.size(), 1);
+    QCOMPARE(unreadable[0].first, photo);
+    QCOMPARE(unreadable[0].second, QStringLiteral("/p/a.jpg"));
+
+    m_db->clearPhotoFingerprints(photo);
+    QVERIFY(m_db->photosWithUnreadableFingerprints().isEmpty());
+    const auto missing = m_db->photosMissingFingerprints();
+    QCOMPARE(missing.size(), 1);
+    QCOMPARE(missing[0].first, photo);
+    QCOMPARE(m_db->missingFingerprintCount(), 1);
+}
+
+void TestDatabase::missingSkipsUnreadableDimensions()
+{
+    const int sized = m_db->insertPhoto(QStringLiteral("/p/sized.jpg"), QStringLiteral("H1"));
+    m_db->setPhotoDimensions(sized, 40, 30);
+    const int broken = m_db->insertPhoto(QStringLiteral("/p/broken.jpg"), QStringLiteral("H2"));
+    m_db->setPhotoDimensions(broken, 0, 0);
+    const int unsized = m_db->insertPhoto(QStringLiteral("/p/unsized.jpg"), QStringLiteral("H3"));
+    QSet<int> ids;
+    for (const auto &pr : m_db->photosMissingFingerprints())
+        ids.insert(pr.first);
+    QCOMPARE(ids, (QSet<int>{sized, unsized}));
+    QCOMPARE(m_db->missingFingerprintCount(), 2);
+}
+
+void TestDatabase::prefixLookupCoversSampledHashes()
+{
+    const int a = m_db->insertPhoto(QStringLiteral("/p/a.jpg"), QStringLiteral("3fa9c2d1e0aa1111"));
+    const int v = m_db->insertPhoto(QStringLiteral("/p/v.mp4"), QStringLiteral("s1:3fa9c2d1ffff2222"));
+    m_db->insertPhoto(QStringLiteral("/p/b.jpg"), QStringLiteral("3fb0000000000000"));
+    m_db->insertPhoto(QStringLiteral("/p/a-copy.jpg"), QStringLiteral("3fa9c2d1e0aa1111")); // a duplicate: same hash
+    m_db->setPhotoFingerprints(a, sixSet(11));
+    m_db->setPhotoFingerprints(v, sixSet(22));
+
+    auto rows = m_db->photosByHashPrefix(QStringLiteral("3fa9c2"), 10);
+    QCOMPARE(rows.size(), 2); // distinct hashes: the duplicate collapses
+    QCOMPARE(rows[0].hash, QStringLiteral("3fa9c2d1e0aa1111"));
+    QCOMPARE(rows[0].fileName, QStringLiteral("a.jpg"));
+    QVERIFY(rows[0].set == sixSet(11));
+    QCOMPARE(rows[1].hash, QStringLiteral("s1:3fa9c2d1ffff2222"));
+    QCOMPARE(rows[1].fileName, QStringLiteral("v.mp4"));
+    QVERIFY(rows[1].set == sixSet(22));
+
+    rows = m_db->photosByHashPrefix(QStringLiteral("3fa9c2d1f"), 10);
+    QCOMPARE(rows.size(), 1);
+    QCOMPARE(rows[0].hash, QStringLiteral("s1:3fa9c2d1ffff2222"));
+
+    rows = m_db->photosByHashPrefix(QStringLiteral("3FA9"), 10); // short and upper case: still answered
+    QCOMPARE(rows.size(), 2);
+    QCOMPARE(m_db->photosByHashPrefix(QStringLiteral("3f"), 1).size(), 1); // the limit counts hashes
+    QVERIFY(m_db->photosByHashPrefix(QStringLiteral("abc"), 10).isEmpty());
+
+    Database::PhotoRefRow row;
+    QVERIFY(m_db->photoByHash(QStringLiteral("s1:3fa9c2d1ffff2222"), row));
+    QCOMPARE(row.fileName, QStringLiteral("v.mp4"));
+    QVERIFY(row.set == sixSet(22));
+    QVERIFY(!m_db->photoByHash(QStringLiteral("3fa9c2d1ffff2222"), row)); // exact, not by hex part
+    QVERIFY(!m_db->photoByHash(QStringLiteral("nope"), row));
+}
+
+void TestDatabase::uniqueHashPrefixLengthens()
+{
+    m_db->insertPhoto(QStringLiteral("/p/a.jpg"), QStringLiteral("3fa9c2d1e0aa1111"));
+    QCOMPARE(m_db->uniqueHashPrefix(QStringLiteral("3fa9c2d1e0aa1111"), 8), QStringLiteral("3fa9c2d1"));
+    m_db->insertPhoto(QStringLiteral("/p/b.jpg"), QStringLiteral("3fa9c2d1e0bb2222")); // shares 10 chars
+    QCOMPARE(m_db->uniqueHashPrefix(QStringLiteral("3fa9c2d1e0aa1111"), 8), QStringLiteral("3fa9c2d1e0a"));
+    QCOMPARE(m_db->uniqueHashPrefix(QStringLiteral("3fa9c2d1e0bb2222"), 8), QStringLiteral("3fa9c2d1e0b"));
+    QCOMPARE(m_db->uniqueHashPrefix(QStringLiteral("3fa9c2d1e0aa1111"), 12), QStringLiteral("3fa9c2d1e0aa"));
+    m_db->insertPhoto(QStringLiteral("/p/v.mp4"), QStringLiteral("s1:7b00000000000000"));
+    QCOMPARE(m_db->uniqueHashPrefix(QStringLiteral("s1:7b00000000000000"), 8), QStringLiteral("7b000000")); // the hex part
+    // A hash shared by a bare and a sampled row to the last character: the whole hex part.
+    m_db->insertPhoto(QStringLiteral("/p/c.jpg"), QStringLiteral("s1:3fa9c2d1e0aa1111"));
+    QCOMPARE(m_db->uniqueHashPrefix(QStringLiteral("3fa9c2d1e0aa1111"), 8), QStringLiteral("3fa9c2d1e0aa1111"));
+}
+
+void TestDatabase::snapshotCarriesFingerprints()
+{
+    const int photo = m_db->insertPhoto(QStringLiteral("/p/a.jpg"), QStringLiteral("H1"));
+    m_db->setPhotoDimensions(photo, 40, 30);
+    const fingerprint::Set set = sixSet(0x8000000000000005ULL);
+    m_db->setPhotoFingerprints(photo, set);
+    const PhotoRowSnapshot row = m_db->photoRow(photo);
+    QVERIFY(row.hasPhash);
+    QCOMPARE(row.phash, set.h[0]);
+    QCOMPARE(row.phashSet.size(), 40);
+    m_db->deletePhoto(photo);
+    const int restored = m_db->restorePhotoRow(row);
+    QVERIFY(restored > 0);
+    QVERIFY(m_db->photoFingerprints(restored) == set);
+    QCOMPARE(m_db->missingFingerprintCount(), 0); // never a NULL window for the pass
+
+    // An unreadable sentinel and a pending row survive a round trip as themselves.
+    const int bad = m_db->insertPhoto(QStringLiteral("/p/bad.jpg"), QStringLiteral("H2"));
+    m_db->setPhotoFingerprints(bad, fingerprint::Set());
+    const PhotoRowSnapshot badRow = m_db->photoRow(bad);
+    QVERIFY(badRow.hasPhash);
+    QVERIFY(badRow.phashSet.isEmpty());
+    m_db->deletePhoto(bad);
+    const int badBack = m_db->restorePhotoRow(badRow);
+    QCOMPARE(m_db->photosWithUnreadableFingerprints().size(), 1);
+    QCOMPARE(m_db->photosWithUnreadableFingerprints()[0].first, badBack);
+
+    const int pending = m_db->insertPhoto(QStringLiteral("/p/pending.jpg"), QStringLiteral("H3"));
+    const PhotoRowSnapshot pendingRow = m_db->photoRow(pending);
+    QVERIFY(!pendingRow.hasPhash);
+    m_db->deletePhoto(pending);
+    m_db->restorePhotoRow(pendingRow);
+    QCOMPARE(m_db->missingFingerprintCount(), 1);
 }
 
 void TestDatabase::restorePhotoRowKeepsDimensionsAndAutoTags()

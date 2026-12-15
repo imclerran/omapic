@@ -21,7 +21,7 @@ namespace {
 // and add a matching migrate_(N)_to_(N+1) step for every schema change. A library
 // with a higher version than this is refused by open() (it was written by a newer
 // Omapic). See runMigrations.
-constexpr int kSchemaVersion = 18;
+constexpr int kSchemaVersion = 19;
 
 // Album tags are stored under a reserved, namespaced prefix so an album named
 // "Destiny" can't collide with a user tag "Destiny" (tag names are globally
@@ -192,6 +192,7 @@ bool Database::runMigrations(int fromVersion)
         {16, &Database::migrate_15_to_16, &Database::namesNeedNormalizing},
         {17, &Database::migrate_16_to_17, &Database::smartAlbumsNeedConversion},
         {18, &Database::migrate_17_to_18, nullptr},
+        {19, &Database::migrate_18_to_19, nullptr},
     };
     for (const Step &s : steps) {
         if (s.target <= fromVersion)
@@ -354,6 +355,18 @@ void Database::migrate_17_to_18()
         q.exec(QStringLiteral("ALTER TABLE photos ADD COLUMN width INTEGER"));
     if (!hasColumn(QStringLiteral("photos"), QStringLiteral("height")))
         q.exec(QStringLiteral("ALTER TABLE photos ADD COLUMN height INTEGER"));
+}
+
+void Database::migrate_18_to_19()
+{
+    // Perceptual fingerprints for like:. NULL until the worker's fingerprint
+    // pass reaches the row; phash 0 with phash_set NULL marks an unreadable
+    // file. Additive, so no backup gate.
+    QSqlQuery q(m_db);
+    if (!hasColumn(QStringLiteral("photos"), QStringLiteral("phash")))
+        q.exec(QStringLiteral("ALTER TABLE photos ADD COLUMN phash INTEGER"));
+    if (!hasColumn(QStringLiteral("photos"), QStringLiteral("phash_set")))
+        q.exec(QStringLiteral("ALTER TABLE photos ADD COLUMN phash_set BLOB"));
 }
 
 void Database::migrate_8_to_9()
@@ -878,6 +891,170 @@ QVector<QPair<int, QString>> Database::photosWithUnreadableDimensions()
     while (q.next())
         todo.append({q.value(0).toInt(), q.value(1).toString()});
     return todo;
+}
+
+// --- Perceptual fingerprints ---------------------------------------------------
+
+namespace {
+
+// The hex part of a stored content hash: the whole string for a bare SHA-256,
+// what follows the "s1:" marker for a sampled hash.
+QString hashHexPart(const QString &hash)
+{
+    return hash.startsWith(QLatin1String("s1:")) ? hash.mid(3) : hash;
+}
+
+// A NULL of the right type for a bound blob/integer column.
+QVariant nullOf(QMetaType::Type type)
+{
+    return QVariant(QMetaType(type));
+}
+
+fingerprint::Set readSet(const QVariant &phash, const QVariant &rest)
+{
+    fingerprint::Set set;
+    if (phash.isNull())
+        return set;
+    const quint64 full = static_cast<quint64>(phash.toLongLong());
+    const QByteArray blob = rest.toByteArray();
+    if (full == 0 && blob.isEmpty())
+        return set; // the unreadable sentinel
+    if (!fingerprint::unpackRest(full, blob, set))
+        return fingerprint::Set();
+    return set;
+}
+
+} // namespace
+
+void Database::setPhotoFingerprints(int photoId, const fingerprint::Set &set)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE photos SET phash = ?, phash_set = ? WHERE id = ?"));
+    if (set.isNull()) {
+        q.addBindValue(0);
+        q.addBindValue(nullOf(QMetaType::QByteArray));
+    } else {
+        q.addBindValue(static_cast<qint64>(set.h[0]));
+        const QByteArray rest = fingerprint::packRest(set);
+        q.addBindValue(rest.isEmpty() ? nullOf(QMetaType::QByteArray) : QVariant(rest));
+    }
+    q.addBindValue(photoId);
+    q.exec();
+}
+
+void Database::clearPhotoFingerprints(int photoId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE photos SET phash = NULL, phash_set = NULL WHERE id = ?"));
+    q.addBindValue(photoId);
+    q.exec();
+}
+
+QVector<QPair<int, QString>> Database::photosMissingFingerprints()
+{
+    // A file the dimension backfill found unreadable (width = 0) is skipped:
+    // the fingerprint decode would fail the same way.
+    QVector<QPair<int, QString>> todo;
+    QSqlQuery q(QStringLiteral("SELECT id, path FROM photos WHERE phash IS NULL "
+                               "AND (width IS NULL OR width > 0) ORDER BY id"),
+                m_db);
+    while (q.next())
+        todo.append({q.value(0).toInt(), q.value(1).toString()});
+    return todo;
+}
+
+int Database::missingFingerprintCount()
+{
+    QSqlQuery q(QStringLiteral("SELECT COUNT(*) FROM photos WHERE phash IS NULL "
+                               "AND (width IS NULL OR width > 0)"),
+                m_db);
+    return q.next() ? q.value(0).toInt() : 0;
+}
+
+QVector<QPair<int, QString>> Database::photosWithUnreadableFingerprints()
+{
+    QVector<QPair<int, QString>> todo;
+    QSqlQuery q(QStringLiteral("SELECT id, path FROM photos WHERE phash = 0 AND phash_set IS NULL ORDER BY id"), m_db);
+    while (q.next())
+        todo.append({q.value(0).toInt(), q.value(1).toString()});
+    return todo;
+}
+
+fingerprint::Set Database::photoFingerprints(int photoId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT phash, phash_set FROM photos WHERE id = ?"));
+    q.addBindValue(photoId);
+    q.exec();
+    if (!q.next())
+        return {};
+    return readSet(q.value(0), q.value(1));
+}
+
+QVector<Database::PhotoRefRow> Database::photosByHashPrefix(const QString &hexPrefix, int limit)
+{
+    QVector<PhotoRefRow> rows;
+    const QString prefix = hexPrefix.toLower();
+    if (prefix.isEmpty() || limit <= 0)
+        return rows;
+    // Two index ranges: the bare hashes and the sampled "s1:" ones. 'g' sorts
+    // after every hex digit, so [p, p||'g') is exactly the strings starting
+    // with p. Duplicates share a hash and collapse onto one row, preferring a
+    // copy whose fingerprints are already stored.
+    QSqlQuery q(m_db);
+    q.setForwardOnly(true);
+    q.prepare(QStringLiteral(
+        "SELECT hash, path, phash, phash_set FROM photos "
+        "WHERE (hash >= ? AND hash < ?) OR (hash >= ? AND hash < ?) "
+        "ORDER BY hash, phash IS NULL, id"));
+    q.addBindValue(prefix);
+    q.addBindValue(prefix + QLatin1Char('g'));
+    q.addBindValue(QStringLiteral("s1:") + prefix);
+    q.addBindValue(QStringLiteral("s1:") + prefix + QLatin1Char('g'));
+    q.exec();
+    while (q.next()) {
+        const QString hash = q.value(0).toString();
+        if (!rows.isEmpty() && rows.last().hash == hash)
+            continue;
+        if (rows.size() == limit)
+            break;
+        PhotoRefRow row;
+        row.hash = hash;
+        const QString path = q.value(1).toString();
+        row.fileName = path.mid(path.lastIndexOf(QLatin1Char('/')) + 1);
+        row.set = readSet(q.value(2), q.value(3));
+        rows.append(row);
+    }
+    return rows;
+}
+
+bool Database::photoByHash(const QString &hash, PhotoRefRow &out)
+{
+    if (hash.isEmpty())
+        return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT path, phash, phash_set FROM photos WHERE hash = ? "
+                             "ORDER BY phash IS NULL, id LIMIT 1"));
+    q.addBindValue(hash);
+    q.exec();
+    if (!q.next())
+        return false;
+    out.hash = hash;
+    const QString path = q.value(0).toString();
+    out.fileName = path.mid(path.lastIndexOf(QLatin1Char('/')) + 1);
+    out.set = readSet(q.value(1), q.value(2));
+    return true;
+}
+
+QString Database::uniqueHashPrefix(const QString &hash, int minLen)
+{
+    const QString hex = hashHexPart(hash).toLower();
+    for (int len = qMax(1, minLen); len < hex.size(); ++len) {
+        const QString prefix = hex.left(len);
+        if (photosByHashPrefix(prefix, 2).size() <= 1)
+            return prefix;
+    }
+    return hex;
 }
 
 void Database::ensureFavoritesAlbum()
@@ -1433,7 +1610,7 @@ QVector<Photo> Database::loadPhotos(bool activeOnly)
     QSqlQuery q(m_db);
     q.setForwardOnly(true); // stream rows, don't cache — this is a hot launch query
     q.exec(QStringLiteral(
-               "SELECT p.id, p.path, p.taken_at, p.hash FROM photos p WHERE %1 "
+               "SELECT p.id, p.path, p.taken_at, p.hash, p.phash, p.phash_set FROM photos p WHERE %1 "
                "ORDER BY p.added_at, p.id")
                .arg(activeOnly ? activeClause(QStringLiteral("p")) : QStringLiteral("1")));
     while (q.next()) {
@@ -1448,6 +1625,7 @@ QVector<Photo> Database::loadPhotos(bool activeOnly)
         }
         p.fileName = p.path.mid(p.path.lastIndexOf(QLatin1Char('/')) + 1);
         p.isVideo = isVideoPath(p.path);
+        p.fingerprints = readSet(q.value(4), q.value(5));
         indexOf.insert(p.id, photos.size());
         photos.append(p);
     }
@@ -2673,7 +2851,7 @@ PhotoRowSnapshot Database::photoRow(int photoId)
 {
     PhotoRowSnapshot row;
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("SELECT id, path, hash, taken_at, mtime, size, width, height FROM photos WHERE id = ?"));
+    q.prepare(QStringLiteral("SELECT id, path, hash, taken_at, mtime, size, width, height, phash, phash_set FROM photos WHERE id = ?"));
     q.addBindValue(photoId);
     q.exec();
     if (!q.next())
@@ -2686,6 +2864,9 @@ PhotoRowSnapshot Database::photoRow(int photoId)
     row.size = q.value(5).toLongLong();
     row.width = q.value(6).isNull() ? -1 : q.value(6).toInt();
     row.height = q.value(7).isNull() ? -1 : q.value(7).toInt();
+    row.hasPhash = !q.value(8).isNull();
+    row.phash = row.hasPhash ? static_cast<quint64>(q.value(8).toLongLong()) : 0;
+    row.phashSet = q.value(9).toByteArray();
     return row;
 }
 
@@ -2700,6 +2881,16 @@ int Database::restorePhotoRow(const PhotoRowSnapshot &row)
         applyContentTags(id, row.hash);
         if (row.width >= 0)
             setPhotoDimensions(id, row.width, row.height < 0 ? 0 : row.height);
+        if (row.hasPhash) {
+            // Written back as stored, sentinel included, so the restored row
+            // never sits in the pass's NULL window.
+            QSqlQuery q(m_db);
+            q.prepare(QStringLiteral("UPDATE photos SET phash = ?, phash_set = ? WHERE id = ?"));
+            q.addBindValue(static_cast<qint64>(row.phash));
+            q.addBindValue(row.phashSet.isEmpty() ? nullOf(QMetaType::QByteArray) : QVariant(row.phashSet));
+            q.addBindValue(id);
+            q.exec();
+        }
     }
     return id;
 }

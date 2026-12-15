@@ -144,6 +144,34 @@ public:
     void setPhotoDimensions(int photoId, int width, int height);
     QVector<QPair<int, QString>> photosMissingDimensions();        // (id, path), width IS NULL
     QVector<QPair<int, QString>> photosWithUnreadableDimensions(); // (id, path), width = 0
+
+    // --- Perceptual fingerprints (schema v19+) ---
+    // photos.phash holds the full-frame pHash (signed reinterpretation of the
+    // quint64), photos.phash_set the other five slots as a 40-byte blob. Both
+    // NULL = pending; phash 0 with phash_set NULL = the file was unreadable.
+    // Written by the worker's fingerprint pass and by Library::findSimilar on
+    // a pending photo, both through setPhotoFingerprints.
+    void setPhotoFingerprints(int photoId, const fingerprint::Set &set); // count 6 writes both; count 0 writes the unreadable sentinel
+    void clearPhotoFingerprints(int photoId);                            // both NULL: eligible for the pass again
+    QVector<QPair<int, QString>> photosMissingFingerprints();            // (id, path): phash IS NULL and the file was not unreadable for dimensions
+    int missingFingerprintCount();
+    QVector<QPair<int, QString>> photosWithUnreadableFingerprints();      // (id, path): the unreadable sentinel
+    fingerprint::Set photoFingerprints(int photoId);                     // empty when pending or unreadable
+    // Reference lookups for OQL's like:, answered with range queries on
+    // idx_photos_hash so the per-keystroke parse never scans the photo table.
+    // Prefixes match the hex part of the stored hash, so a sampled "s1:<hex>"
+    // hash is found by its hex too; the prefix is case-folded. One row per
+    // distinct hash (duplicates collapse), ordered by hash, at most `limit`.
+    struct PhotoRefRow {
+        QString hash;     // the stored content hash, "s1:" prefix included
+        QString fileName; // the first copy's file name, for display only
+        fingerprint::Set set;
+    };
+    QVector<PhotoRefRow> photosByHashPrefix(const QString &hexPrefix, int limit);
+    bool photoByHash(const QString &hash, PhotoRefRow &out);       // exact stored hash
+    // The shortest prefix of the hash's hex part, at least minLen long, that no
+    // other stored hash shares; the whole hex part when none is shorter.
+    QString uniqueHashPrefix(const QString &hash, int minLen);
     // Album tags as {id, name, favorite}, Favorites first then by name. Metadata
     // only — per-album counts/covers are computed from the active photo set in
     // Library, so they honor the current tag filter (exactly like folders).
@@ -439,6 +467,7 @@ private:
     void migrate_15_to_16(); // strip '"' / collapse whitespace in names (non-additive)
     void migrate_16_to_17(); // smart_albums.query: JSON OQL tree replaces match_all (non-additive)
     void migrate_17_to_18(); // photos.width/height (additive)
+    void migrate_18_to_19(); // photos.phash/phash_set (additive)
     // True when migrate_16_to_17 has rows to convert. Gates its backup.
     bool smartAlbumsNeedConversion();
     // True when any tag or category name contains '|' (so the rename above would
