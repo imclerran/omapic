@@ -45,7 +45,6 @@ different feature with a model dependency and is out of scope.
   what it would run on.
 - Colour sensitivity. pHash works on luminance. A second, colour fingerprint is
   a possible later addition and is designed for (see *Approaches considered*).
-- Finding the uncropped original from a crop (see *Crops*).
 - A numeric threshold in the syntax (`@90`, `≤6 bits`). Raw distances are
   exposed read-only through `--explain` and `--json`; see *Threshold*.
 
@@ -133,8 +132,10 @@ Hash the **full frame squashed to 32×32** (standard). Hashing a centre square
 instead would fix one case (a centred square crop) and pay for it everywhere:
 edge-different photos collide, a 16:9 frame is judged on 56 % of its pixels,
 and the tiers lose their calibration. Crop tolerance comes instead from
-hashing the *reference* several ways at term-creation time (see *Reference
-fingerprints*), which costs nothing in storage.
+storing a small *set* of fingerprints per photo, the full frame plus its
+mirror and four centred windows (see *Fingerprint set*), for 40 extra bytes a
+photo. Because every photo carries the set, a crop is found from its original
+and the original from its crop.
 
 ### Colour
 
@@ -142,19 +143,49 @@ A later colour fingerprint (coarse hue histogram or per-channel mean grid)
 would be a second column beside `phash`, with tiers defined over the pair of
 distances. Not built now; designed for by keeping tiers as words.
 
+### Cost, measured
+
+Measured on 12 MP JPEGs averaging 2.3 MB, Qt 6.12, a 4-core container
+(sources: a Qt program timing each step; the app's own import timed by
+polling the database):
+
+| step | per file |
+|---|---|
+| import today through the app (row, SHA-256, dimensions), warm cache | 4 ms |
+| scaled decode to a 320 px box | 29 ms |
+| full-frame pHash | 0.45 ms |
+| the five extra fingerprints | 1.5 ms |
+| loading a cached 320 px thumbnail instead of decoding | about 2 ms |
+
+The decode is the whole cost and is needed for even one fingerprint; the
+other five add 5 %. Import today never decodes (it reads bytes for the hash
+and the header for the size), so fingerprinting is a new cost, not a small
+addition. For 20k photos: import today is 1.5 min warm, 2 to 3 min on a cold
+SATA SSD; a 4-thread fingerprint pass is about 2.5 min of CPU on top. Hence
+the two decisions below: store the set (its marginal cost is noise) and run
+the pass deferred and multi-threaded (so import time and responsiveness are
+unchanged). On the same images the set earns its keep: a centred square crop
+is 17.5 bits from the full-frame hash but 0.3 from the square window; a
+mirrored copy is 30.8 bits (random) from the full frame and 0 from the mirror
+window; a JPEG quality-50 re-encode is 0.3 bits.
+
 ## Decisions
 
 ### Storage
 
-- Schema bumps to 19: `photos.phash INTEGER`, the 64-bit fingerprint stored as
-  its signed reinterpretation. `NULL` = not yet computed. Additive; no backup.
-- `0` is written when the pixels cannot be decoded, so the backfill does not
-  retry forever. A real all-zero pHash would need every AC coefficient equal to
-  the median, i.e. a flat image, whose fingerprint is noise anyway. Rescan's
-  retry of unreadable rows (the `width = 0` pass) also retries `phash = 0`
-  rows whose file exists.
-- `PhotoRowSnapshot` carries `phash` so trash undo restores it without a
-  decode.
+- Schema bumps to 19, additive, no backup: `photos.phash INTEGER`, the
+  full-frame fingerprint as its signed 64-bit reinterpretation, and
+  `photos.phash_set BLOB`, the other five fingerprints as 40 bytes of
+  big-endian `quint64` in the fixed order of *Fingerprint set*. `phash` is a
+  column of its own so the later sort-by-similarity and any clustering can
+  read one integer without unpacking a blob. `NULL` = not yet computed.
+- `phash = 0` with `phash_set` NULL is written when the pixels cannot be
+  decoded, so the pass does not retry forever. A real all-zero pHash would
+  need every AC coefficient equal to the median, i.e. a flat image, whose
+  fingerprint is noise anyway. Rescan's retry of unreadable rows (the
+  `width = 0` pass) also retries `phash = 0` rows whose file exists.
+- `PhotoRowSnapshot` carries both columns so trash undo restores them without
+  a decode.
 - Nothing is written to sidecars or `content_tags`. The fingerprint is
   derived data, recomputable from the file.
 
@@ -167,31 +198,48 @@ A new core module, `perceptualhash.h/.cpp`, no GUI or database dependency
   short side with orientation already applied; converts to luminance,
   smooth-scales to 32×32, DCTs, thresholds.
 - `int distance(quint64, quint64)` — popcount of the XOR.
-- `QVector<quint64> referenceHashes(const QImage &)` — the set used by a term
-  (see *Reference fingerprints*).
-- Formatting helpers for the 16-hex literal form.
+- `FingerprintSet hashSet(const QImage &)` — the six fingerprints of
+  *Fingerprint set*, computed from one decoded image.
+- Pack/unpack of the 40-byte blob, and formatting helpers for the 16-hex
+  literal form.
 
-Hash input: the cached thumbnail when one exists (whole frame, orientation
-applied, one bit of JPEG noise at most), else a downscaled decode of the
-original the way `makeThumbnail` does it. Videos: the ffmpegthumbnailer frame.
-*Builder's call*: whether the thumbnail is looked up by recomputing its cache
-key or by a small shared helper.
+Hash input: the cached thumbnail when one exists and is at least 128 px on
+the short side (whole frame, orientation applied, about one bit of JPEG
+noise), else a downscaled decode of the original the way `makeThumbnail`
+does it. Thumbnail boxes are twice the cell size, 240 to 640 px, so the
+fallback is needed only for extreme aspect ratios at the smallest size.
+Videos: the ffmpegthumbnailer frame. *Builder's call*: whether the thumbnail
+is looked up by recomputing its cache key or by a small shared helper.
 
 ### When the fingerprint is (re)computed
 
-One routine, `setPhotoFingerprint(photoId, phash)`, called from:
+Fingerprinting is **never inline with import or rescan**. Import reads bytes
+and headers only and stays as fast as it is; fingerprints come from one
+deferred worker pass, `fingerprintPass()`, that runs:
 
-1. Import and rescan insert, beside `setPhotoDimensions`.
-2. Backfill: a fourth worker pass after hashes, capture times and dimensions,
-   over `photos WHERE phash IS NULL AND (width IS NULL OR width > 0)`, same
-   progress reporting ("Preparing library…"). The gallery stays usable; a
-   `like:` query before it finishes sees fewer matches.
-3. In-place edit: the rescan branch where the content hash changed.
-4. Trash undo: from the snapshot.
-5. Rescan retry of `phash = 0` rows whose file exists.
+1. At open, after the hash, capture-time and dimension backfills, with the
+   same progress reporting ("Preparing library…") when there is a backlog.
+2. After every import and every rescan that inserted rows, queued on the
+   worker behind them and reporting in the status bar like a rescan.
+3. Over `photos WHERE phash IS NULL AND (width IS NULL OR width > 0)`,
+   decoding on a thread pool sized to the cores (the thumbnail provider's
+   pattern) and writing results in batches on the worker. The gallery stays
+   usable; a `like:` query before it finishes sees the photos done so far,
+   and the CLI says how many are pending.
+
+The pass writes through one routine, `setPhotoFingerprints(photoId, set)`.
+Other paths only make rows eligible for it or restore them:
+
+- In-place edit (the rescan branch where the content hash changed) sets both
+  columns NULL; the pass that follows the rescan recomputes them.
+- Trash undo restores both columns from the snapshot.
+- Rescan's retry of `phash = 0` rows whose file exists resets them to NULL
+  for the pass.
 
 Relocation and duplicate collapse need nothing: same content, same
-fingerprint.
+fingerprints. A cold-disk note: the pass re-reads files import just read,
+which on a spinning disk roughly doubles the pass. That is accepted in return
+for an import whose duration and responsiveness do not change.
 
 ### Language
 
@@ -243,10 +291,10 @@ Equality compares `hashes` and `tier` only. `span` as usual. `isLeaf()` holds.
 - `resolvePhotoPath(path) → same shape as the prefix result`, default
   implementation returns `none`.
 
-`MapVocabulary` gets a photo table (`addPhoto(contentHash, hashes, name)`) so
+`MapVocabulary` gets a photo table (`addPhoto(contentHash, set, name)`) so
 tests fill it by hand. `Library::vocabulary()` and the CLI fill it from
-`photos` (hash, phash, file name) — one more column on a query they already
-run. On-the-fly file hashing lives only in the CLI's vocabulary; the parser
+`photos` (hash, phash, phash_set, file name); see the open question on
+per-keystroke cost in the consistency review. On-the-fly file hashing lives only in the CLI's vocabulary; the parser
 stays free of I/O. *Builder's call*: whether the CLI subclasses
 `MapVocabulary` or wraps it.
 
@@ -270,45 +318,57 @@ from the photo `h` names where it still exists.
 **Maintenance.** `markMissing`, `replaceTagId` and `referencedIds` ignore
 Similar nodes; there is nothing to go missing.
 
-### Reference fingerprints
+### Fingerprint set
 
-When a term is created from a library photo or a file, the image is in hand,
-so it is hashed several ways and all of them travel in the node:
+Every photo stores six fingerprints, computed from one decoded image, in
+this fixed order:
 
-1. full frame (always first; this is what `same` and `near` use);
+1. full frame (`phash`; what `same` and `near` use);
 2. horizontal mirror;
 3. centre square;
-4. centre 4:5 and 16:9 windows;
-5. an 85 % centred inset (sheds a border or frame).
+4. centre 4:5 window;
+5. centre 16:9 window;
+6. an 85 % centred inset (sheds a border or frame).
 
-Evaluation takes the minimum distance over the applicable set against the
-photo's single stored hash. `same` and `near` compare against the full-frame
-hash only, so a crop is never reported as the same picture; `close` and
-outward use the whole set. A library photo that is a centred crop of the
-reference therefore matches at `close` through window 3, 4 or 5. The reverse
-(starting from the crop) is not found; that would need a second stored
-fingerprint per photo and is a non-goal.
+A `like:` term carries the same six for its reference: read from the row
+when the term is made from a library photo (Find similar, a typed or pasted
+prefix), or computed on the fly for a file outside the library (the CLI path
+form). A `#` literal carries the full frame only.
+
+Evaluation: `same` and `near` compare the reference's full frame against the
+photo's full frame, so a crop or mirror is never reported as the same
+picture. `close` and outward take the minimum over the reference's six
+against the photo's full frame **and** the reference's full frame against the
+photo's six: eleven popcounts, covering both directions. A library photo that
+is a centred crop of the reference matches through the reference's windows;
+the uncropped original of a cropped reference matches through the original's
+windows. Off-centre crops are not covered and are not promised.
 
 ### Evaluation
 
 - `oql::matches` gains an overload taking a `PhotoFacts { const QSet<int>
-  &tags; quint64 phash; bool hasPhash; }`. The existing tag-set signature
-  forwards with `hasPhash = false`, so every existing caller and test stands.
-- A Similar node matches when `hasPhash` and `min distance ≤ tier's maximum`.
+  &tags; const FingerprintSet *fingerprints; }` (null when not yet computed).
+  The existing tag-set signature forwards with a null set, so every existing
+  caller and test still compiles; see the consistency review for the call
+  sites that must switch.
+- A Similar node matches when the photo has fingerprints and the tier's
+  minimum distance (above) is within its maximum.
   A photo with no fingerprint yet never matches (and so always matches
   `-like:…`); the backfill is fast and the CLI notes how many are pending.
 - `EvalContext` is unchanged.
-- `Photo` gains `phash`; `PhotoModel` gains `PhashRole`. `PhotoFilterModel`
+- `Photo` gains its fingerprint set, filled by `loadPhotos` for GUI and CLI
+  alike; `PhotoModel` gains a role for it. `PhotoFilterModel`
   reads the role only when the active trees contain a Similar node — a flag
   computed when a query is set (`oql::usesSimilarity(root)`), so ordinary
   filtering pays nothing.
-- CLI `resolveQuery` passes the fingerprint from the rows it already loads.
+- CLI `resolveQuery` passes the set from the `Photo` rows it already loads.
 
 ### UI
 
 **Entry point.** A "Find similar…" item in the photo context menu (grid,
-viewer, slideshow, triage) and the details panel. It creates the term from
-the photo's thumbnail, opens the Advanced query builder with the single
+viewer, slideshow, triage) and the details panel. It builds the term from
+the photo's stored fingerprint set (computing it on the spot if the pass has
+not reached that photo yet), opens the Advanced query builder with the single
 `like:` chip and applies it at once, so the gallery narrows and the strip
 above the photos shows the chip. From there the user can add terms, change the
 tier, or Save as smart album. *Builder's call*: whether it replaces or
@@ -401,8 +461,9 @@ here so the node design accommodates it; not built in this change.
   and the five tiers.
 - A CLI example and the `phash` subcommand.
 - Under Library compatibility: the first launch after upgrading fingerprints
-  every photo once under "Preparing library…", reading cached thumbnails where
-  it can.
+  every photo once under "Preparing library…", in the background and on all
+  cores, reading cached thumbnails where it can; `like:` queries fill in as it
+  goes. Later imports are followed by the same pass for the new files.
 
 ### Tests
 
@@ -420,9 +481,14 @@ here so the node design accommodates it; not built in this change.
 - Evaluation: `same`/`near` use only the full-frame hash while `close` uses
   the set; no-fingerprint photo never matches and matches the negation;
   composition with tags, NOT, OR and album references.
-- Database: upgrade to v19 adds the column; backfill query skips `width = 0`;
-  `setPhotoFingerprint` round-trips the signed representation; snapshot
-  restore carries it; in-place edit recomputes it.
+- `tst_perceptualhash` also: the original is found from a 20 % centred crop
+  at `close` through the original's windows (the reverse direction); the
+  40-byte blob packs and unpacks in order.
+- Database: upgrade to v19 adds both columns; the pass query skips
+  `width = 0`; `setPhotoFingerprints` round-trips the signed integer and the
+  blob; snapshot restore carries both; in-place edit nulls them and the
+  following pass refills them; import inserts rows with NULL fingerprints and
+  the pass that follows fills them.
 - CLI: `--explain` output, `--json` similarity field, `--strict` with pending
   fingerprints, `phash` subcommand, a quoted path outside the library.
 - Query builder (offscreen): Find similar produces an applied `like:` chip;
