@@ -62,6 +62,12 @@ private slots:
     void listCommandCounts();
     void queryWithLikeTerm();
     void albumsCountsLikeSmartAlbum();
+    void phashSubcommandPrintsLiteral();
+    void predicatesLikeListsFormsAndTiers();
+    void explainDescribesLikeTerm();
+    void jsonCarriesSimilarity();
+    void strictFailsWhilePending();
+    void completionScriptsMentionLike();
     void listCommandJson();
     void predicatesCommand();
     void libraryChoice();
@@ -511,6 +517,183 @@ void TestCli::albumsCountsLikeSmartAlbum()
     QCOMPARE(arr.first().toObject().value(QStringLiteral("query")).toString(), QStringLiteral("like:a1a1a1a1@close"));
 }
 
+void TestCli::phashSubcommandPrintsLiteral()
+{
+    const QImage scene = realScene();
+    const QString a = path(QStringLiteral("x/a.png"));
+    QDir().mkpath(QFileInfo(a).absolutePath());
+    QVERIFY(scene.save(a));
+    const QString b = path(QStringLiteral("x/b.png"));
+    const QImage swapped = scene.rgbSwapped(); // a different picture, as a second file
+    QVERIFY(swapped.save(b));
+    const QString bad = path(QStringLiteral("x/bad.jpg"));
+    touch(bad);
+    const QString literal = QLatin1Char('#') + fingerprint::toHex(perceptualhash::hash(scene));
+    const QString second = QLatin1Char('#') + fingerprint::toHex(perceptualhash::hash(swapped));
+
+    QString out, err;
+    // One literal per file, in argument order; no library is read.
+    QCOMPARE(runRaw({QStringLiteral("phash"), a}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, literal + '\n');
+    QVERIFY(err.isEmpty());
+    QVERIFY(!QFile::exists(dbPath()));
+    QCOMPARE(runRaw({QStringLiteral("phash"), a, b}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, literal + '\n' + second + '\n');
+    // The literal is what like: accepts.
+    QVERIFY(literal.size() == 17);
+    // --json pairs each path with its fingerprint.
+    QCOMPARE(runRaw({QStringLiteral("phash"), QStringLiteral("--json"), a, b}, &out, &err), cli::kExitMatches);
+    const QJsonArray arr = QJsonDocument::fromJson(out.toUtf8()).array();
+    QCOMPARE(arr.size(), 2);
+    QCOMPARE(arr.first().toObject().value(QStringLiteral("path")).toString(), a);
+    QCOMPARE(arr.first().toObject().value(QStringLiteral("fingerprint")).toString(), literal);
+    QCOMPARE(arr.last().toObject().value(QStringLiteral("fingerprint")).toString(), second);
+    // An unreadable file is reported on stderr; the rest still print; exit 2.
+    QCOMPARE(runRaw({QStringLiteral("phash"), bad, a}, &out, &err), cli::kExitUsage);
+    QCOMPARE(out, literal + '\n');
+    QVERIFY2(err.contains(QStringLiteral("cannot read ")) && err.contains(bad), qPrintable(err));
+    QCOMPARE(runRaw({QStringLiteral("phash"), path(QStringLiteral("x/missing.png"))}, &out, &err), cli::kExitUsage);
+    QVERIFY(out.isEmpty());
+    // It needs at least one file, runs headless, and has help.
+    QVERIFY(!cli::parse({QStringLiteral("phash")}).error.isEmpty());
+    QVERIFY(!cli::parse({QStringLiteral("phash"), QStringLiteral("--count"), a}).error.isEmpty());
+    QVERIFY(cli::isHeadless(cli::Command::Phash));
+    QCOMPARE(runRaw({QStringLiteral("phash"), QStringLiteral("--help")}, &out), cli::kExitMatches);
+    QVERIFY2(out.contains(QStringLiteral("Usage: omapic phash")), qPrintable(out));
+}
+
+void TestCli::predicatesLikeListsFormsAndTiers()
+{
+    QString out, err;
+    // The key listing gains like:.
+    QCOMPARE(runRaw({QStringLiteral("predicates")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("album:\ncat:\nis:\nlike:\n"));
+    QCOMPARE(runRaw({QStringLiteral("predicates"), QStringLiteral("--tsv")}, &out), cli::kExitMatches);
+    QVERIFY2(out.contains(QStringLiteral("\nlike:\t")) && out.contains(QStringLiteral("@near")), qPrintable(out));
+    // With `like`: the three reference forms, then the five tiers in order.
+    QCOMPARE(runRaw({QStringLiteral("predicates"), QStringLiteral("like")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("like:3fa9c2\nlike:#<fingerprint>\nlike:\"<path>\"\n@same\n@near\n@close\n@related\n@loose\n"));
+    QVERIFY(err.isEmpty());
+    QVERIFY(!QFile::exists(dbPath()));
+    QCOMPARE(runRaw({QStringLiteral("predicates"), QStringLiteral("like"), QStringLiteral("--tsv")}, &out), cli::kExitMatches);
+    for (fingerprint::Tier t : fingerprint::allTiers())
+        QVERIFY2(out.contains(QStringLiteral("@%1\t%2\n").arg(fingerprint::tierName(t), fingerprint::tierDetail(t))), qPrintable(out));
+    QVERIFY2(out.startsWith(QStringLiteral("like:3fa9c2\t")), qPrintable(out));
+    QVERIFY(!cli::parse({QStringLiteral("predicates"), QStringLiteral("album")}).error.isEmpty());
+    QCOMPARE(runRaw({QStringLiteral("predicates"), QStringLiteral("--help")}, &out), cli::kExitMatches);
+    QVERIFY2(out.contains(QStringLiteral("Usage: omapic predicates [options] [is|like]")), qPrintable(out));
+}
+
+void TestCli::explainDescribesLikeTerm()
+{
+    seedLibrary();
+    seedFingerprints();
+    QString out, err;
+    // The canonical reading, then one line per like: term, then the library's
+    // pending count (gone.jpg and e.jpg have no fingerprints yet).
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--explain"), QStringLiteral("beach like:A1A1A1@close")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("beach like:a1a1a1a1@close\n"
+                                 "like: a.jpg (a1a1a1a1\u2026), tier close (up to 9 of 64 bits differ), 6 reference fingerprints\n"
+                                 "2 photos have no fingerprint yet and cannot match\n"));
+    QVERIFY2(err.isEmpty(), qPrintable(err));
+    // A literal carries the full frame only.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--explain"), QStringLiteral("like:#0F0F0F0F0F0F0F0F")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("like:#0f0f0f0f0f0f0f0f\n"
+                                 "like: literal fingerprint #0f0f0f0f0f0f0f0f, tier near (up to 5 of 64 bits differ), full frame only: crops and mirrors are not matched\n"
+                                 "2 photos have no fingerprint yet and cannot match\n"));
+    // A pending reference says so in place of the fingerprint count.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--explain"), QStringLiteral("like:e5e5e5")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("like:e5e5e5e5\n"
+                                 "like: gone.jpg (e5e5e5e5\u2026), tier near (up to 5 of 64 bits differ), reference has no fingerprint yet: the term matches nothing until the pass reaches it\n"
+                                 "2 photos have no fingerprint yet and cannot match\n"));
+    // A file outside the library reads as a literal and is named.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--explain"), QStringLiteral("like:\"%1\"@loose").arg(path(QStringLiteral("outside/real-copy.png")))}, &out, &err), cli::kExitMatches);
+    const QString literal = QLatin1Char('#') + fingerprint::toHex(perceptualhash::hash(realScene()));
+    QCOMPARE(out, QStringLiteral("like:%1@loose\n"
+                                 "like: real-copy.png (not in the library), tier loose (up to 18 of 64 bits differ), 6 reference fingerprints\n"
+                                 "2 photos have no fingerprint yet and cannot match\n").arg(literal));
+    // A query without like: says nothing about fingerprints.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--explain"), QStringLiteral("beach")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("beach\n"));
+}
+
+void TestCli::jsonCarriesSimilarity()
+{
+    seedLibrary();
+    seedFingerprints();
+    QString out, err;
+    // One like: term: each row says how far the photo is (the widest rule) and
+    // the tightest tier that admits it. b.jpg matches through a window, so its
+    // distance is 0 but its tier close.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--json"), QStringLiteral("like:a1a1a1@close")}, &out, &err), cli::kExitMatches);
+    QJsonArray arr = QJsonDocument::fromJson(out.toUtf8()).array();
+    QCOMPARE(arr.size(), 2);
+    QJsonObject a = arr.first().toObject(), b = arr.last().toObject();
+    QCOMPARE(a.value(QStringLiteral("name")).toString(), QStringLiteral("a.jpg"));
+    QCOMPARE(a.value(QStringLiteral("similarity")).toObject(),
+             (QJsonObject{{QStringLiteral("distance"), 0}, {QStringLiteral("tier"), QStringLiteral("same")}}));
+    QCOMPARE(b.value(QStringLiteral("name")).toString(), QStringLiteral("b.jpg"));
+    QCOMPARE(b.value(QStringLiteral("similarity")).toObject(),
+             (QJsonObject{{QStringLiteral("distance"), 0}, {QStringLiteral("tier"), QStringLiteral("close")}}));
+    // Negated: a photo past every tier has a null tier; one with no fingerprints
+    // has no similarity at all.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--jsonl"), QStringLiteral("--include-disabled"), QStringLiteral("-like:a1a1a1@close")}, &out, &err), cli::kExitMatches);
+    QHash<QString, QJsonObject> rows;
+    for (const QString &line : out.split('\n', Qt::SkipEmptyParts)) {
+        const QJsonObject o = QJsonDocument::fromJson(line.toUtf8()).object();
+        rows.insert(o.value(QStringLiteral("name")).toString(), o);
+    }
+    QVERIFY(rows.contains(QStringLiteral("d.jpg")));
+    QCOMPARE(rows.value(QStringLiteral("d.jpg")).value(QStringLiteral("similarity")).toObject(),
+             (QJsonObject{{QStringLiteral("distance"), 32}, {QStringLiteral("tier"), QJsonValue()}}));
+    QVERIFY(rows.contains(QStringLiteral("e.jpg")));
+    QVERIFY(!rows.value(QStringLiteral("e.jpg")).contains(QStringLiteral("similarity")));
+    // Two like: terms, or none: no similarity object.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--json"), QStringLiteral("like:a1a1a1@close | like:#0f0f0f0f0f0f0f0f")}, &out, &err), cli::kExitMatches);
+    for (const QJsonValue &v : QJsonDocument::fromJson(out.toUtf8()).array())
+        QVERIFY(!v.toObject().contains(QStringLiteral("similarity")));
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--json"), QStringLiteral("beach")}, &out, &err), cli::kExitMatches);
+    for (const QJsonValue &v : QJsonDocument::fromJson(out.toUtf8()).array())
+        QVERIFY(!v.toObject().contains(QStringLiteral("similarity")));
+}
+
+void TestCli::strictFailsWhilePending()
+{
+    seedLibrary();
+    seedFingerprints();
+    QString out, err;
+    // With a like: term, photos still waiting for the pass are an error under
+    // --strict, before anything is evaluated.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--strict"), QStringLiteral("like:a1a1a1")}, &out, &err), cli::kExitUsage);
+    QVERIFY(out.isEmpty());
+    QVERIFY2(err.contains(QStringLiteral("omapic: error: 2 photos have no fingerprint yet")), qPrintable(err));
+    // Without a like: term the pending photos do not matter.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--strict"), QStringLiteral("beach")}, &out, &err), cli::kExitMatches);
+    // Once every photo is fingerprinted, the query runs.
+    {
+        Database db;
+        QVERIFY(db.open(dbPath(), QStringLiteral("fill")));
+        for (const auto &row : db.photosMissingFingerprints())
+            db.setPhotoFingerprints(row.first, setOf(kOther, kOther));
+        db = Database();
+        QSqlDatabase::removeDatabase(QStringLiteral("fill"));
+    }
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--strict"), QStringLiteral("like:a1a1a1")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, path(QStringLiteral("on/a.jpg")) + '\n');
+}
+
+void TestCli::completionScriptsMentionLike()
+{
+    for (const QString &shell : {QStringLiteral("zsh"), QStringLiteral("bash"), QStringLiteral("fish")}) {
+        const QString script = cli::completionScript(shell);
+        QVERIFY2(script.contains(QStringLiteral("like:")), qPrintable(shell));
+        QVERIFY2(script.contains(QStringLiteral("phash")), qPrintable(shell));
+        // The tiers are fetched from `omapic predicates like`, never baked in.
+        QVERIFY2(script.contains(QStringLiteral("predicates like")), qPrintable(shell));
+        QVERIFY2(!script.contains(QStringLiteral("@related")), qPrintable(shell));
+    }
+}
+
 void TestCli::queryOutputShapes()
 {
     seedLibrary();
@@ -774,7 +957,7 @@ void TestCli::predicatesCommand()
     QString out, err;
     // The predicate keys, without touching any library.
     QCOMPARE(runRaw({QStringLiteral("predicates")}, &out, &err), cli::kExitMatches);
-    QCOMPARE(out, QStringLiteral("album:\ncat:\nis:\n"));
+    QCOMPARE(out, QStringLiteral("album:\ncat:\nis:\nlike:\n"));
     QVERIFY(err.isEmpty());
     QVERIFY(!QFile::exists(dbPath()));
     // With `is`: the closed set of is: values, fav and untagged first, then every

@@ -41,6 +41,7 @@ const CommandName kCommands[] = {
     {"albums", Command::Albums},
     {"categories", Command::Categories},
     {"predicates", Command::Predicates},
+    {"phash", Command::Phash},
     {"view", Command::View},
     {"slideshow", Command::Slideshow},
     {"completion", Command::Completion},
@@ -53,6 +54,7 @@ enum Scope : unsigned {
     View_ = 1u << int(Command::View),
     Slideshow_ = 1u << int(Command::Slideshow),
     Predicates_ = 1u << int(Command::Predicates),
+    Phash_ = 1u << int(Command::Phash),
     WithQuery = Query_ | View_ | Slideshow_,
     Gui = View_ | Slideshow_,
     Names = (1u << int(Command::Tags)) | (1u << int(Command::Albums)) | (1u << int(Command::Categories)),
@@ -75,8 +77,8 @@ const OptionSpec kOptions[] = {
     {"count", 0, false, Query_, "", "Print only the number of matches."},
     {"counts", 0, false, Names, "", "Print each name, a tab, and its number of photos."},
     {"tsv", 0, false, Names | Predicates_, "", "Tab-separated: name, photos, then a tag's category or an album's kind (predicates: name, description)."},
-    {"json", 0, false, Query_ | Names, "", "Print an indented JSON array of objects."},
-    {"jsonl", 0, false, Query_ | Names, "", "Print one compact JSON object per line."},
+    {"json", 0, false, Query_ | Names | Phash_, "", "Print an indented JSON array of objects."},
+    {"jsonl", 0, false, Query_ | Names | Phash_, "", "Print one compact JSON object per line."},
     {"0", '0', false, Query_, "", "Separate paths with NUL instead of newline (for xargs -0)."},
     {"explain", 0, false, Query_, "", "Print how the query was read instead of matches (exit 0 when it parses)."},
     {"strict", 0, false, WithQuery, "", "Refuse a reading that depends on your tag names or a broken smart album."},
@@ -205,7 +207,51 @@ void collectMissing(const oql::Node &n, QStringList &out)
 struct Parsed {
     QString canonical;
     oql::Node tree; // expanded: no SmartAlbum references left
+    QVector<oql::Node> similar; // every Similar node of `tree`, for --explain and --json
+    QStringList explain;        // --explain's lines after the canonical text
 };
+
+void collectSimilar(const oql::Node &n, QVector<oql::Node> &out)
+{
+    if (n.kind == oql::NodeKind::Similar)
+        out.append(n);
+    for (const oql::Node &c : n.children)
+        collectSimilar(c, out);
+}
+
+// --explain's line for one like: term: the reference, the tier with its
+// distance, and what the term carries.
+QString describeSimilar(const oql::Node &n, const oql::Vocabulary &vocab)
+{
+    QString ref;
+    if (n.contentHash.isEmpty() && n.set.count == 1) {
+        ref = QStringLiteral("literal fingerprint #") + fingerprint::toHex(n.set.full());
+    } else if (n.contentHash.isEmpty()) {
+        ref = n.name + QStringLiteral(" (not in the library)");
+    } else {
+        oql::PhotoEntry e;
+        const QString name = vocab.photoByHash(n.contentHash, e) ? e.name : n.name;
+        ref = name + QStringLiteral(" (") + vocab.uniquePrefix(n.contentHash, oql::syntax::kLikeFormatPrefix)
+            + QStringLiteral("\u2026)");
+    }
+    QString tail;
+    if (n.set.isNull())
+        tail = QStringLiteral("reference has no fingerprint yet: the term matches nothing until the pass reaches it");
+    else if (n.set.count == 1)
+        tail = QStringLiteral("full frame only: crops and mirrors are not matched");
+    else
+        tail = QStringLiteral("%1 reference fingerprints").arg(n.set.count);
+    return QStringLiteral("like: %1, tier %2 (up to %3 of 64 bits differ), %4")
+        .arg(ref, fingerprint::tierName(n.tier))
+        .arg(fingerprint::kMaxDistance[int(n.tier)])
+        .arg(tail);
+}
+
+QString pendingSentence(int missing)
+{
+    return missing == 1 ? QStringLiteral("1 photo has no fingerprint yet and cannot match")
+                        : QStringLiteral("%1 photos have no fingerprint yet and cannot match").arg(missing);
+}
 
 // Where the name starts in a query word: after a leading NOT run and an
 // album:/cat: key (an is: value never holds a name). The key's index in
@@ -324,6 +370,22 @@ int parseQuery(const Options &opts, Database &db, QTextStream &err, Parsed &out)
             return kExitUsage;
         }
     }
+    collectSimilar(out.tree, out.similar);
+    if (!out.similar.isEmpty()) {
+        // Photos the fingerprint pass has not reached match no like: term; a
+        // script must not silently run against a partial library.
+        const int missing = db.missingFingerprintCount();
+        if (opts.strict && missing > 0) {
+            err << "omapic: error: " << pendingSentence(missing) << "; open the gallery to fingerprint them\n";
+            return kExitUsage;
+        }
+        if (opts.explain) {
+            for (const oql::Node &n : out.similar)
+                out.explain.append(describeSimilar(n, vocab));
+            if (missing > 0)
+                out.explain.append(pendingSentence(missing));
+        }
+    }
     for (const QString &p : problems)
         err << "omapic: warning: " << p << '\n';
     return kExitMatches;
@@ -373,7 +435,10 @@ int resolveQuery(const Options &opts, Database &db, const oql::Node &tree, QText
     return out.photos.isEmpty() ? kExitNoMatches : kExitMatches;
 }
 
-QJsonObject photoJson(const Photo &p)
+// `reference` is the one like: term's set when the query holds exactly one;
+// each fingerprinted row then says how far it is under the widest rule and
+// the tightest tier that admits it (null past loose).
+QJsonObject photoJson(const Photo &p, const fingerprint::Set *reference = nullptr)
 {
     QJsonObject o;
     o.insert(QStringLiteral("id"), p.id);
@@ -387,6 +452,19 @@ QJsonObject photoJson(const Photo &p)
                            : QJsonValue());
     o.insert(QStringLiteral("tags"), QJsonArray::fromStringList(p.tagNames));
     o.insert(QStringLiteral("auto"), QJsonArray::fromStringList(p.autoTagNames));
+    if (reference && !reference->isNull() && !p.fingerprints.isNull()) {
+        QJsonValue tier;
+        for (fingerprint::Tier t : fingerprint::allTiers()) {
+            if (fingerprint::matches(t, *reference, p.fingerprints)) {
+                tier = fingerprint::tierName(t);
+                break;
+            }
+        }
+        o.insert(QStringLiteral("similarity"), QJsonObject{
+            {QStringLiteral("distance"), fingerprint::tierDistance(fingerprint::Tier::Loose, *reference, p.fingerprints)},
+            {QStringLiteral("tier"), tier},
+        });
+    }
     return o;
 }
 
@@ -610,21 +688,41 @@ QVector<PredicateRow> isValueRows()
     return rows;
 }
 
+// The like: reference forms, then the tiers (as the @suffix). The completion
+// scripts offer the tier rows after an @; the forms are documentation.
+QVector<PredicateRow> likeValueRows()
+{
+    const QString key = oql::syntax::kLikeKey + QLatin1Char(':');
+    QVector<PredicateRow> rows{
+        {key + QStringLiteral("3fa9c2"), QStringLiteral("a library photo, by the first characters of its content hash (%1 or more)").arg(oql::syntax::kLikeMinPrefix)},
+        {key + QStringLiteral("#<fingerprint>"), QStringLiteral("a fingerprint literal, as omapic phash prints it; full frame only")},
+        {key + QStringLiteral("\"<path>\""), QStringLiteral("a file: a library photo's stored fingerprints, or any image fingerprinted on the spot")},
+    };
+    for (fingerprint::Tier t : fingerprint::allTiers())
+        rows.append({QLatin1Char('@') + fingerprint::tierName(t), fingerprint::tierDetail(t)});
+    return rows;
+}
+
 QVector<PredicateRow> predicateKeyRows()
 {
-    QStringList isValues;
+    QStringList isValues, tiers;
     for (const PredicateRow &r : isValueRows())
         isValues.append(r.name);
+    for (fingerprint::Tier t : fingerprint::allTiers())
+        tiers.append(QLatin1Char('@') + fingerprint::tierName(t));
     return {
         {oql::syntax::kAlbumKey + QLatin1Char(':'), QStringLiteral("in an album")},
         {oql::syntax::kCatKey + QLatin1Char(':'), QStringLiteral("has a tag in a category")},
         {oql::syntax::kIsKey + QLatin1Char(':'), isValues.join(QStringLiteral(", "))},
+        {oql::syntax::kLikeKey + QLatin1Char(':'), QStringLiteral("looks like a photo; then ") + tiers.join(QStringLiteral(", "))},
     };
 }
 
 int runPredicates(const Options &opts, QTextStream &out)
 {
-    const QVector<PredicateRow> rows = opts.predicateKey.isEmpty() ? predicateKeyRows() : isValueRows();
+    const QVector<PredicateRow> rows = opts.predicateKey.isEmpty() ? predicateKeyRows()
+        : opts.predicateKey == oql::syntax::kLikeKey ? likeValueRows()
+        : isValueRows();
     for (const PredicateRow &r : rows) {
         out << r.name;
         if (opts.output == Output::Tsv)
@@ -632,6 +730,32 @@ int runPredicates(const Options &opts, QTextStream &out)
         out << '\n';
     }
     return kExitMatches;
+}
+
+// `omapic phash <file>...`: the # literal of each file, for scripts that build
+// like: queries. Reads no library; an unreadable file is reported and skipped,
+// and the exit code says so once the rest have printed.
+int runPhash(const Options &opts, QTextStream &out, QTextStream &err)
+{
+    QVector<QJsonObject> objects;
+    bool failed = false;
+    for (const QString &file : opts.files) {
+        const QString absolute = QFileInfo(file).absoluteFilePath();
+        const QImage image = perceptualhash::decodeForFingerprint(absolute, isVideoPath(absolute), thumbcache::defaultDir());
+        if (image.isNull()) {
+            err << "omapic: cannot read " << file << '\n';
+            failed = true;
+            continue;
+        }
+        const QString literal = QLatin1Char('#') + fingerprint::toHex(perceptualhash::hash(image));
+        if (opts.output == Output::Json || opts.output == Output::Jsonl)
+            objects.append({{QStringLiteral("path"), absolute}, {QStringLiteral("fingerprint"), literal}});
+        else
+            out << literal << '\n';
+    }
+    if (opts.output == Output::Json || opts.output == Output::Jsonl)
+        printJson(objects, opts.output, out);
+    return failed ? kExitUsage : kExitMatches;
 }
 
 } // namespace
@@ -667,7 +791,7 @@ bool isSubcommand(const QString &arg)
 bool isHeadless(Command c)
 {
     return c == Command::Query || c == Command::Tags || c == Command::Albums || c == Command::Categories
-        || c == Command::Predicates || c == Command::Completion;
+        || c == Command::Predicates || c == Command::Phash || c == Command::Completion;
 }
 
 Command commandFor(const QString &arg)
@@ -824,12 +948,20 @@ Options parse(const QStringList &args)
             o.shell = queryParts.first();
         return o;
     }
-    // `predicates` lists the keys, or with `is` that key's values.
+    // `predicates` lists the keys, or with `is` or `like` that key's values.
     if (o.command == Command::Predicates) {
-        if (queryParts.size() == 1 && queryParts.first() == oql::syntax::kIsKey)
+        if (queryParts.size() == 1 && (queryParts.first() == oql::syntax::kIsKey || queryParts.first() == oql::syntax::kLikeKey))
             o.predicateKey = queryParts.first();
         else if (!queryParts.isEmpty())
-            o.error = QStringLiteral("predicates takes no argument, or is");
+            o.error = QStringLiteral("predicates takes no argument, is or like");
+        return o;
+    }
+    // `phash` takes files.
+    if (o.command == Command::Phash) {
+        if (queryParts.isEmpty())
+            o.error = QStringLiteral("phash needs at least one file");
+        else
+            o.files = queryParts;
         return o;
     }
     // An unquoted query the shell split arrives as several arguments. Among
@@ -856,7 +988,8 @@ QString usage(Command command)
         ts << "Usage: omapic [files...]                    the gallery, or a viewer when given files\n"
               "       omapic query [options] '<query>'     list the photos matching an OQL query\n"
               "       omapic tags | albums | categories    list names, one per line\n"
-              "       omapic predicates [is]               list the query predicates (is: values)\n"
+              "       omapic predicates [is|like]          list the query predicates and their values\n"
+              "       omapic phash <file>...               print a file's fingerprint, for like:#...\n"
               "       omapic view [options] '<query>'      open the matches in the viewer\n"
               "       omapic slideshow [options] '<query>' play the matches as a slideshow\n"
               "       omapic completion zsh|bash|fish      print a shell completion script\n"
@@ -882,7 +1015,9 @@ QString usage(Command command)
     else if (command == Command::Completion)
         ts << " zsh|bash|fish";
     else if (command == Command::Predicates)
-        ts << " [is]";
+        ts << " [is|like]";
+    else if (command == Command::Phash)
+        ts << " <file>...";
     ts << "\n";
     switch (command) {
     case Command::Query:
@@ -900,9 +1035,16 @@ QString usage(Command command)
               "content, enabled folders, files on disk.\n";
         break;
     case Command::Predicates:
-        ts << "List the query predicate keys (album:, cat:, is:), or with `is` the values\n"
-              "is: takes, one per line; --tsv adds a description. The completion scripts\n"
-              "fetch these as you type, so they never go stale. No library is read.\n";
+        ts << "List the query predicate keys (album:, cat:, is:, like:), or with `is` the\n"
+              "values is: takes, or with `like` the reference forms like: takes and its @tiers,\n"
+              "one per line; --tsv adds a description. The completion scripts fetch these as\n"
+              "you type, so they never go stale. No library is read.\n";
+        break;
+    case Command::Phash:
+        ts << "Print each file's perceptual fingerprint as the `#` literal like: accepts\n"
+              "(`omapic query 'like:#3fa9...@close'`), one per line, in argument order. No\n"
+              "library is read. A file that cannot be decoded is reported on stderr and\n"
+              "skipped; the exit code is then 2 once the rest have printed.\n";
         break;
     case Command::View: ts << "Open the matching photos in the viewer.\n"; break;
     case Command::Slideshow:
@@ -940,8 +1082,9 @@ QString usage(Command command)
     if (takesQuery(command))
         ts << "\nThe query language: `a b` AND, `a | b` OR, `-a` NOT, `( )` groups, \"...\" quotes a\n"
               "name, is:fav, is:untagged, is:photo, is:video, is:portrait, is:landscape,\n"
-              "is:square, album:<name>, cat:<name>. NOT binds tightest, then OR, then AND.\n"
-              "See the README for the full description.\n";
+              "is:square, album:<name>, cat:<name>, like:<photo>[@tier] (a content-hash prefix,\n"
+              "a #fingerprint or a \"path\"; tiers same, near, close, related, loose). NOT binds\n"
+              "tightest, then OR, then AND. See the README for the full description.\n";
     return s;
 }
 
@@ -996,6 +1139,8 @@ int runHeadless(const Options &opts, QTextStream &out, QTextStream &err)
     }
     if (opts.command == Command::Predicates)
         return runPredicates(opts, out);
+    if (opts.command == Command::Phash)
+        return runPhash(opts, out, err);
     Database db;
     const int opened = openLibrary(db, opts, err);
     if (opened != kExitMatches)
@@ -1010,6 +1155,8 @@ int runHeadless(const Options &opts, QTextStream &out, QTextStream &err)
     if (opts.explain) {
         // How the query was read; whether anything matches is beside the point.
         out << q.canonical << '\n';
+        for (const QString &line : q.explain)
+            out << line << '\n';
         return kExitMatches;
     }
     Resolved r;
@@ -1021,8 +1168,9 @@ int runHeadless(const Options &opts, QTextStream &out, QTextStream &err)
     case Output::Json:
     case Output::Jsonl: {
         QVector<QJsonObject> objects;
+        const fingerprint::Set *reference = q.similar.size() == 1 ? &q.similar.first().set : nullptr;
         for (const Photo &p : r.photos)
-            objects.append(photoJson(p));
+            objects.append(photoJson(p, reference));
         printJson(objects, opts.output, out);
         break;
     }
