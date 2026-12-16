@@ -501,12 +501,12 @@ the live count per row, with details in the builder's register:
 | `accent` | a patch, not the main color | — |
 
 **Typing `color:` by hand.** The dropdown is the builder's existing
-suggestion popup, which shows eight rows and scrolls past that; it gains a
-visible scroll bar. Its rows, in this order:
+suggestion popup: eight rows, a scroll bar past that. Its rows, in this
+order:
 
-1. *The selected photos*, at most five, while the gallery has a selection.
-   Each row is the file name, a tiny thumbnail to its right (the one the
-   `like:` rows were specified with), and at the row's right end the
+1. *The selected photos*, at most five, while the gallery has a selection,
+   exactly the `like:` photo rows (file name, a tiny thumbnail to its
+   right, the typed-text filtering below) plus, at the row's right end, the
    photo's **top colors** (`topColors`: the two or three heaviest chromatic
    bins and the heaviest achromatic one) as small inline swatches.
    `Library::similarCandidates` gains a `colors` list per candidate for
@@ -521,14 +521,14 @@ visible scroll bar. Its rows, in this order:
 2. *All fourteen color names*, each with its swatch.
 
 Typed text filters both groups. Names match by prefix, case and accents
-folded as tag names are. Photo rows match on their file name, folded the
-same way, or on their hash prefix, and stay above the names while they
-match: "b" shows `beach.jpg` above `beige`, `black`, `blue` and `brown`,
-and "bl" drops the photo. Two selected photos with the same file name in
-different folders both stay listed, told apart by their thumbnails and
-picked with the arrow keys. File-name matching only finds the row; what a
-photo row commits is always the hash prefix, since names repeat and files
-move. A typed `#` drops both groups and shows one live row for the hex
+folded as tag names are. Photo rows filter as the `like:` rows do (file
+name contains the text, or hash prefix starts with it; an exact match is
+pre-highlighted) and stay above the names while they match: "b" shows
+`beach.jpg` above `beige`, `black`, `blue` and `brown`, and "bl" drops the
+photo. Two selected photos with the same file name in different folders
+both stay listed, told apart by their thumbnails and picked with the arrow
+keys. File-name matching only finds the row; what a photo row commits is
+always the hash prefix, since names repeat and files move. A typed `#` drops both groups and shows one live row for the hex
 itself, with a swatch that follows the digits and commits on Enter once
 they make a 3- or 6-digit color; without it a hex could only be committed
 blind. After a chip exists, `@` offers the tiers valid for it. Pasted text
