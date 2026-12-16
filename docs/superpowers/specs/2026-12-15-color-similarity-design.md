@@ -246,8 +246,14 @@ sRGB:
   product, scaled to 0–1), `intersection(const Signature &, const Signature
   &)` (the sum over bins of the smaller share, 0–1), the tier rule over a
   share, the literal hex helpers, `weightsForName` and `weightsForHex`, and
-  `topColors(const Signature &, int n)` for the builder's swatches. OKLab
-  conversion is a dozen lines of arithmetic; no new dependency.
+  `topColors(const Signature &, int n)` for the builder's swatches, with
+  `toSRgbHex(L, C, h)` behind it: a high-chroma bin center can lie outside
+  sRGB, so a swatch is gamut-mapped before it becomes hex (*builder's call*,
+  preferably by reducing chroma at constant lightness and hue until the
+  color is in gamut, the usual OKLCH approach; a hand-checked table of one
+  hex per bin is the fallback), and each name's representative swatch goes
+  through the same mapping. OKLab conversion is a dozen lines of arithmetic;
+  no new dependency.
 - `perceptualhash.cpp` gains `color::Signature signature(const QImage
   &oriented)`, so the pass computes both products from one decode. It is the
   only Gui-dependent piece.
@@ -494,7 +500,12 @@ color.
 
 *Click rule and popover.* Exactly the `like:` rules: a first click selects,
 a second click on the selected chip or `@` with it selected opens the tier
-popover. The popover lists the tiers valid for the chip's reference, five
+popover. `Library::similarityTiers()` takes no argument today and cannot
+serve two predicates with different tier lists; *builder's call* whether it
+becomes `tiersFor(token)`, one call returning the rows valid for any chip
+(preferred, since the popover and the `@` suggestion rows then need no
+per-predicate branches), or keeps its name with a `colorTiers(refKind)`
+beside it. The popover lists the tiers valid for the chip's reference, five
 rows for a name or hex, four for a photo or literal, the current one marked,
 the live count per row, with details in the builder's register:
 
@@ -606,9 +617,15 @@ album:, cat:, like:` gain `color:`.
   1 for identical signatures; the tier rule including the `accent` band, a
   share exactly on a threshold, and the null signature; the literal
   round-trips; every alias resolves to its name; `topColors` order.
-- `tst_perceptualhash`: synthetic images. A flat pink frame scores `all`
-  for `pink`; a frame four-fifths white with a one-fifth beige patch scores
-  `accent` for `beige` and `most` for `white`; a JPEG re-encode and a 50 %
+- `tst_perceptualhash`: synthetic images whose colors are taken from the
+  name table's core centers rather than hand-picked hex, so a test cannot
+  sit on a region boundary by accident (*builder's call*; hand-picked hex
+  passing at a share of 0.9 or more is the fallback), plus one deliberate
+  boundary case: a flat frame halfway between two cores splits its share
+  between those two names and the two shares sum to 1, which is also the
+  partition's own test. A flat pink frame scores `all` for `pink`; a frame
+  four-fifths white with a one-fifth beige patch scores `accent` for `beige`
+  and `most` for `white`; a JPEG re-encode and a 50 %
   resize of a plasma image score `all` against the original; a mirror and a
   centered square crop score at least `most`; two different plasma images
   score below `most`; the synthetic lit wall clears `most` for its own hex
