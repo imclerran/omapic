@@ -185,8 +185,14 @@ whatever its hue angle says.
 
 Input is the oriented image `decodeForFingerprint` already produces, scaled
 to 32×32 the way the pHash path does (the same smooth downscale, so the two
-products see the same pixels). Names and photos must share one space: the
-name table below is defined in the same OKLCH coordinates the bins use.
+products see the same pixels). A video is seen through its one
+ffmpegthumbnailer frame, as for pHash: one frame is a weak palette for a
+clip, and that is accepted so that `color:` treats videos as every other
+predicate does rather than silently leaving them out. Unlike hashes,
+histograms average, so a later change could sum several frames into one
+signature; that is noted under *Left to the builder* and not built here.
+Names and photos must share one space: the name table below is defined in
+the same OKLCH coordinates the bins use.
 
 ### Color management
 
@@ -498,7 +504,7 @@ the live count per row, with details in the builder's register:
 | `most` | mostly this color | shares most of its palette |
 | `some` | a clear area | overlapping palettes |
 | `any` | a visible trace | a passing resemblance |
-| `accent` | a patch, not the main color | — |
+| `accent` | a patch, under half the frame | — |
 
 **Typing `color:` by hand.** The dropdown is the builder's existing
 suggestion popup: eight rows, a scroll bar past that. Its rows, in this
@@ -655,9 +661,15 @@ album:, cat:, like:` gain `color:`.
   twentieth of a gray coat is the test case for `any`; a beige patch covering
   a fifth of a white room must be an accent either way.
 - Whether `most` for a name means at least half the frame (the plain reading
-  of the word, chosen here) or the largest color in the palette. Half the
-  frame means a busy frame has no `most` color and answers only at `some`,
-  which may be fine.
+  of the word, the working definition) or the largest color in the palette.
+  The calibration gate's share distributions decide it: if a single name
+  rarely clears half the frame on a real library, so that `color:pink`
+  seldom fires at its default tier, `most` becomes the largest color. The
+  `accent` detail follows the definition: "a patch, under half the frame"
+  as written, or "a patch, not the largest color" if it moves.
+- Averaging several frames of a video into one signature (a quarter, half
+  and three quarters of the way through), which histograms allow and hashes
+  do not. Not part of this change.
 - Whether photo-to-photo intersection down-weights the achromatic bins. Dark
   and gray bins carry a lot of mass in ordinary photos, so two unrelated
   night shots can overlap around 0.4 on shared black alone; that is not
