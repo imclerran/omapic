@@ -85,6 +85,7 @@ Popup {
         model: pop.rows
         clip: true
         currentIndex: pop.highlighted
+        ScrollBar.vertical: ScrollBar {}
 
         delegate: ItemDelegate {
             id: sg
@@ -92,6 +93,7 @@ Popup {
             required property var modelData
             readonly property bool nameTruncated: sgName.truncated
             readonly property bool isTag: (modelData.kind || "tag") === "tag"
+            readonly property bool isPhoto: modelData.kind === "photo"
             width: ListView.view.width
             height: 32
             highlighted: index === pop.highlighted
@@ -121,13 +123,28 @@ Popup {
                 }
                 Label {
                     id: sgName
-                    Layout.fillWidth: true
+                    Layout.fillWidth: !sg.isPhoto
                     text: (sg.modelData.via ? sg.modelData.via + " → " : "") + sg.modelData.name
                     elide: Text.ElideRight
                     // Track the highlight so the name stays readable (see
                     // the suggestion-contrast fix on the detail panel).
                     color: sg.highlighted ? sg.palette.highlightedText : sg.palette.text
                 }
+                // A photo row (the builder's like: suggestions): a tiny thumbnail
+                // right after the file name, so two photos with the same name
+                // in different folders can be told apart.
+                Image {
+                    objectName: "photoThumb"
+                    visible: sg.isPhoto
+                    Layout.preferredWidth: 24
+                    Layout.preferredHeight: 24
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                    sourceSize: Qt.size(64, 64)
+                    source: sg.isPhoto && sg.modelData.thumbPath
+                            ? "image://thumbs/64/" + encodeURIComponent(sg.modelData.thumbPath) : ""
+                }
+                Item { visible: sg.isPhoto; Layout.fillWidth: true }
                 Label {
                     readonly property string side: sg.isTag ? (sg.modelData.categoryName || "")
                                                              : (sg.modelData.detail || "")

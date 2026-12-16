@@ -437,14 +437,26 @@ Item {
         const t = text.trim()
         const pre = predicatePrefix(t)
         if (pre && pre.key === "like") {
-            // A value is resolved on Tab/Enter like any token (a prefix, a #
-            // literal); with none yet, the gallery's selection or a hint.
-            if (pre.rest.trim() !== "") return rows
+            // The gallery's selection, one row per photo; typed text keeps the
+            // rows whose file name contains it (folded, as tags are matched)
+            // or whose hash prefix starts with it, and pre-highlights an exact
+            // match. Picking a row commits like:<prefix>; text that matches
+            // no row still resolves on Tab/Enter like any token (a prefix, a
+            // # literal). With no selection and nothing typed, a hint.
+            const rest = pre.rest.trim()
+            const want = TextMatch.fold(rest)
+            const hex = rest.toLowerCase()
             const cands = root.similarCandidates || []
-            for (let i = 0; i < cands.length && i < 5; ++i)
+            for (let i = 0; i < cands.length && rows.length < 5; ++i) {
+                const f = TextMatch.fold(cands[i].name || "")
+                const prefix = (cands[i].prefix || "").toLowerCase()
+                if (want !== "" && f.indexOf(want) === -1 && prefix.indexOf(hex) !== 0)
+                    continue
                 rows.push({ kind: "photo", name: cands[i].name, detail: "like:" + cands[i].prefix,
-                            prefix: cands[i].prefix, thumbPath: cands[i].thumbPath || "" })
-            if (rows.length === 0)
+                            prefix: cands[i].prefix, thumbPath: cands[i].thumbPath || "",
+                            exact: want !== "" && (f === want || prefix === hex) })
+            }
+            if (rows.length === 0 && rest === "")
                 rows.push({ kind: "hint", name: qsTr("Right-click a photo and choose Find similar…"), detail: "" })
             return rows
         }

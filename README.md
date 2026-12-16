@@ -122,7 +122,8 @@ folder or an album; **Save as smart album…** keeps the query instead.
 - A `like:` chip shows the photo's hash prefix, its tier and a thumbnail of
   the reference. Clicking the selected chip again, or pressing **@** with it
   selected, opens a popover of the five tiers with the match count for each.
-  Typing `like:` offers the photos selected in the gallery; **Find similar…**
+  Typing `like:` offers the photos selected in the gallery, with thumbnails,
+  narrowed by file name as you type; **Find similar…**
   in a photo's context menu applies `like:<prefix>` directly, without the
   dialog.
 - **Text** switches to the raw query for editing by hand; **Chips** switches back.

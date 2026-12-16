@@ -778,6 +778,36 @@ void TestQueryBuilder::likeSuggestionRowsAndHint()
     QCOMPARE(tokens().at(0).toMap().value(QStringLiteral("value")).toString(), QStringLiteral("3fa9c2d1e0b"));
     QCOMPARE(text(), QStringLiteral("like:3fa9c2d1e0b"));
     QCOMPARE(inputText(), QString());
+    // Typed text keeps the photo rows that match: a file name (folded,
+    // contains) or a hash prefix (starts with); an exact name pre-highlights.
+    type(QStringLiteral("like:A.J"));
+    key(Qt::Key_Down);
+    row = input->property("highlightedRow").toMap();
+    QCOMPARE(row.value(QStringLiteral("kind")).toString(), QStringLiteral("photo"));
+    QCOMPARE(row.value(QStringLiteral("name")).toString(), QStringLiteral("a.jpg"));
+    key(Qt::Key_Down); // only a.jpg matches, so Down stays on it
+    QCOMPARE(input->property("highlightedRow").toMap().value(QStringLiteral("name")).toString(), QStringLiteral("a.jpg"));
+    // The row draws the photo's thumbnail to the right of its name.
+    std::function<QQuickItem *(QQuickItem *)> findThumb = [&](QQuickItem *item) -> QQuickItem * {
+        if (item->objectName() == QLatin1String("photoThumb") && item->isVisible())
+            return item;
+        for (QQuickItem *c : item->childItems())
+            if (QQuickItem *hit = findThumb(c))
+                return hit;
+        return nullptr;
+    };
+    QQuickItem *thumb = nullptr;
+    QTRY_VERIFY((thumb = findThumb(m_window->contentItem())) != nullptr);
+    QVERIFY(thumb->property("source").toUrl().toString().contains(QStringLiteral("thumbs/64/%2Fp%2Fa.jpg")));
+    m_input->setProperty("text", QString());
+    type(QStringLiteral("like:3fa9c2d1e0b"));
+    row = input->property("highlightedRow").toMap(); // exact prefix match is pre-highlighted
+    QCOMPARE(row.value(QStringLiteral("name")).toString(), QStringLiteral("b.jpg"));
+    m_input->setProperty("text", QString());
+    type(QStringLiteral("like:zzz"));
+    key(Qt::Key_Down);
+    QVERIFY(input->property("highlightedRow").toMap().isEmpty()); // no row, no hint: the text resolves itself
+    m_input->setProperty("text", QString());
     // A typed prefix with a tier resolves on Tab like any token.
     type(QStringLiteral("like:3FA9C2D1E0A@same"));
     key(Qt::Key_Tab);

@@ -475,11 +475,19 @@ longer descriptions in the tier table are for the README, not the UI:
 The Enter / Tab / negate / select behaviors are those of any predicate chip.
 
 **Typing `like:` by hand.** The suggestion dropdown offers "the selected
-photo(s)" when the gallery has a selection (one row per photo, thumbnail and
-file name), and otherwise a single hint row, "Right-click a photo and choose
-Find similar…". After a chip exists, typing `@` offers the five tiers with
-the same details as the popover, so the two paths read identically. Pasting
-text with a valid prefix or `#` literal resolves like any other paste.
+photo(s)" when the gallery has a selection, at most five, one row per photo:
+the file name with a tiny thumbnail to its right, so two photos with the
+same name in different folders can be told apart and picked with the arrow
+keys. Typed text keeps the rows whose file name contains it (folded, as tag
+names are matched) or whose hash prefix starts with it, and pre-highlights
+an exact match; matching only finds the row, and what the row commits is
+always the hash prefix. Text that matches no row resolves on Tab or Enter as
+a prefix or `#` literal, as before. With no selection and nothing typed, a
+single hint row, "Right-click a photo and choose Find similar…". The
+dropdown shows eight rows and scrolls past that, with a visible scroll bar.
+After a chip exists, typing `@` offers the five tiers with the same details
+as the popover, so the two paths read identically. Pasting text with a
+valid prefix or `#` literal resolves like any other paste.
 
 **Text mode** shows the canonical text as the formatter writes it.
 
