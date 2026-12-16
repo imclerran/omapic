@@ -500,18 +500,41 @@ the live count per row, with details in the builder's register:
 | `any` | a visible trace | a passing resemblance |
 | `accent` | a patch, not the main color | — |
 
-**Typing `color:` by hand.** The dropdown offers, in this order: the color
-names matching what has been typed, each with its swatch (all fourteen when
-nothing has been typed yet); then, when the gallery has a selection, one row
-per selected photo with its thumbnail, and for each a row per **top color**
-of that photo (`topColors`: the two or three heaviest chromatic bins and
-the heaviest achromatic one, as hex swatches), so "the same dominant color
-as that photo" is one click and survives the photo's deletion.
-`Library::similarCandidates` gains a `colors` list per candidate for this.
-A typed `#` filters to hex. After a chip exists, `@` offers the tiers valid
-for it. Pasted text resolves like any other paste. The predicate row reads
-`color:` with the detail "covered by a color…"; the placeholder and help
-text that list `is:, album:, cat:, like:` gain `color:`.
+**Typing `color:` by hand.** The dropdown is the builder's existing
+suggestion popup, which shows eight rows and scrolls past that; it gains a
+visible scroll bar. Its rows, in this order:
+
+1. *The selected photos*, at most five, while the gallery has a selection.
+   Each row is the file name, a tiny thumbnail to its right (the one the
+   `like:` rows were specified with), and at the row's right end the
+   photo's **top colors** (`topColors`: the two or three heaviest chromatic
+   bins and the heaviest achromatic one) as small inline swatches.
+   `Library::similarCandidates` gains a `colors` list per candidate for
+   them. The row has two kinds of target: the name or thumbnail commits the
+   photo as `color:<prefix>`; a swatch commits that color as
+   `color:#rrggbb`, so "the same dominant color as that photo" is one click
+   and survives the photo's deletion. Keyboard: with a photo row
+   highlighted, Right moves the highlight along its swatches and Left comes
+   back; Enter commits whichever is highlighted. Putting the colors on the
+   row rather than under it keeps the row count independent of how many
+   photos are selected.
+2. *All fourteen color names*, each with its swatch.
+
+Typed text filters both groups. Names match by prefix, case and accents
+folded as tag names are. Photo rows match on their file name, folded the
+same way, or on their hash prefix, and stay above the names while they
+match: "b" shows `beach.jpg` above `beige`, `black`, `blue` and `brown`,
+and "bl" drops the photo. Two selected photos with the same file name in
+different folders both stay listed, told apart by their thumbnails and
+picked with the arrow keys. File-name matching only finds the row; what a
+photo row commits is always the hash prefix, since names repeat and files
+move. A typed `#` drops both groups and shows one live row for the hex
+itself, with a swatch that follows the digits and commits on Enter once
+they make a 3- or 6-digit color; without it a hex could only be committed
+blind. After a chip exists, `@` offers the tiers valid for it. Pasted text
+resolves like any other paste. The predicate row reads `color:` with the
+detail "covered by a color…"; the placeholder and help text that list `is:,
+album:, cat:, like:` gain `color:`.
 
 **Text mode** shows the canonical text.
 
@@ -611,8 +634,12 @@ text that list `is:, album:, cat:, like:` gain `color:`.
 - Query builder (offscreen): Similar colors applies the query without the
   dialog; the chip shows a swatch for a name and a thumbnail for a photo; the
   popover lists five rows for a name and four for a photo; typing `color:`
-  offers names with swatches and a selected photo's top colors as hex rows;
-  `@` after a photo chip does not offer `accent`.
+  with two photos selected offers the photo rows first, with thumbnails
+  and inline swatches, then the fourteen names; typing a name prefix drops
+  the photos; typing a photo's file name keeps its row; Right then Enter
+  on a photo row commits its first color as hex; typing `#e75480` shows the
+  live hex row and Enter commits it; `@` after a photo chip does not offer
+  `accent`.
 
 ## Left to the builder
 
