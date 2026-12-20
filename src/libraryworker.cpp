@@ -194,10 +194,17 @@ void LibraryWorker::rescan(int retentionDays)
 {
     emit progress(tr("Scanning folders…"), 0, 0); // indeterminate during the walk
 
-    const QVector<FolderInfo> folders = m_db.loadFolders();
+    // A root that isn't there (an unplugged drive, an unmounted share) says
+    // nothing about its files, so it is left out of this pass entirely: its rows
+    // are neither "missing" nor re-examined, and they wait for it to come back.
+    QVector<FolderInfo> folders;
+    for (const FolderInfo &f : m_db.loadFolders()) {
+        if (QFileInfo(f.path).isDir())
+            folders.append(f);
+    }
 
     // What's on disk now (non-excluded images, with mtime/size) under every
-    // registered folder.
+    // registered, present folder.
     QHash<QString, mediascan::FileEntry> onDisk;
     for (const FolderInfo &f : folders)
         collectImages(f.path, onDisk);
