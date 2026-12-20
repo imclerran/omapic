@@ -1031,6 +1031,9 @@ void Database::setPhotoHash(int photoId, const QString &hash)
     u.addBindValue(hash);
     u.addBindValue(photoId);
     u.exec();
+    // A live row now carries this content, so it is no longer a retention
+    // candidate (as in insertPhoto / relocatePhoto).
+    clearOrphanedHash(hash);
 }
 
 void Database::setSidecarWrittenAt(int photoId, qint64 whenSecs)
