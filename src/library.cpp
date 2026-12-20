@@ -818,9 +818,12 @@ void Library::removeFromLibrary(const QVariantList &photoIds)
 
 int Library::deleteFromDisk(const QVariantList &photoIds)
 {
+    // Trash first, with no transaction open: moving files is filesystem work of
+    // unbounded duration, and holding SQLite's write lock across it would make
+    // the worker's concurrent writes (an import, a rescan) time out and drop
+    // their rows silently. The row deletions then go in one short transaction.
     int failed = 0;
-    bool any = false;
-    m_db.beginTransaction();
+    QList<int> trashed;
     for (const QVariant &v : photoIds) {
         const int photoId = v.toInt();
         if (photoId < 0)
@@ -838,10 +841,15 @@ int Library::deleteFromDisk(const QVariantList &photoIds)
             ++failed;
             continue;
         }
-        m_db.deletePhoto(photoId);
-        any = true;
+        trashed.append(photoId);
     }
-    m_db.commitTransaction();
+    const bool any = !trashed.isEmpty();
+    if (any) {
+        m_db.beginTransaction();
+        for (int photoId : trashed)
+            m_db.deletePhoto(photoId);
+        m_db.commitTransaction();
+    }
 
     if (any) {
         m_photos->setPhotos(m_db.loadPhotos());
