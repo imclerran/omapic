@@ -87,10 +87,15 @@ Library::Library(QObject *parent)
     if (!m_db.open(dbPath)) {
         // Surface a blocking error to the UI and load nothing else — in
         // particular, never start the worker against a library we refused to open.
-        m_fatalError = m_db.schemaTooNew()
-            ? tr("This library was created by a newer version of Omapic. "
-                 "Update Omapic or restore a backup.")
-            : tr("The library database could not be opened.");
+        if (m_db.schemaTooNew()) {
+            m_fatalError = tr("This library was created by a newer version of Omapic. "
+                              "Update Omapic or restore a backup.");
+        } else if (!m_db.lastError().isEmpty()) {
+            m_fatalError = tr("The library could not be upgraded and was left at its "
+                              "previous version: %1").arg(m_db.lastError());
+        } else {
+            m_fatalError = tr("The library database could not be opened.");
+        }
         return;
     }
 

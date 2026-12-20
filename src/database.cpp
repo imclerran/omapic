@@ -11,6 +11,7 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QSet>
+#include <QSqlError>
 #include <QSqlQuery>
 #include <QVariant>
 
@@ -163,7 +164,25 @@ void Database::setUserVersion(int version)
 {
     // PRAGMA takes no bind parameters, so the (integer) version is interpolated.
     QSqlQuery q(m_db);
-    q.exec(QStringLiteral("PRAGMA user_version = %1").arg(version));
+    execChecked(q, QStringLiteral("PRAGMA user_version = %1").arg(version));
+}
+
+bool Database::execChecked(QSqlQuery &q)
+{
+    if (q.exec())
+        return true;
+    if (m_lastError.isEmpty()) // keep the first failure; later ones are usually its fallout
+        m_lastError = q.lastError().text().trimmed();
+    return false;
+}
+
+bool Database::execChecked(QSqlQuery &q, const QString &sql)
+{
+    if (q.exec(sql))
+        return true;
+    if (m_lastError.isEmpty())
+        m_lastError = q.lastError().text().trimmed();
+    return false;
 }
 
 bool Database::runMigrations(int fromVersion)
@@ -193,18 +212,33 @@ bool Database::runMigrations(int fromVersion)
         {17, &Database::migrate_16_to_17, &Database::smartAlbumsNeedConversion},
         {18, &Database::migrate_17_to_18, nullptr},
     };
+    bool backedUp = false;
     for (const Step &s : steps) {
         if (s.target <= fromVersion)
             continue;
-        // Back up before a non-additive step that will actually move rows (VACUUM
-        // INTO can't run inside a transaction, so it happens before BEGIN).
-        if (s.needsBackup && (this->*s.needsBackup)())
-            backupDatabase(s.target - 1);
-        if (!m_db.transaction())
+        // One backup per upgrade, taken before the first non-additive step that
+        // will actually move rows: that copy is the library exactly as it was
+        // before this build touched it, which is what a restore needs. (VACUUM
+        // INTO can't run inside a transaction, so it happens before BEGIN.)
+        if (!backedUp && s.needsBackup && (this->*s.needsBackup)()) {
+            if (!backupDatabase(s.target - 1))
+                return false;
+            backedUp = true;
+        }
+        m_lastError.clear();
+        if (!m_db.transaction()) {
+            m_lastError = m_db.lastError().text().trimmed();
             return false;
+        }
         (this->*s.apply)();
-        setUserVersion(s.target); // inside the step's transaction, so it resumes cleanly
-        if (!m_db.commit()) {
+        if (m_lastError.isEmpty())
+            setUserVersion(s.target); // inside the step's transaction, so it resumes cleanly
+        if (!m_lastError.isEmpty() || !m_db.commit()) {
+            // The step's statements are only "done" if every one of them ran:
+            // a failed ALTER or UPDATE left as committed would stamp the version
+            // on a schema the later code can't read.
+            if (m_lastError.isEmpty())
+                m_lastError = m_db.lastError().text().trimmed();
             m_db.rollback();
             return false;
         }
@@ -219,25 +253,25 @@ bool Database::runMigrations(int fromVersion)
 void Database::migrate_0_to_1()
 {
     QSqlQuery q(m_db);
-    q.exec(QStringLiteral(
+    execChecked(q, QStringLiteral(
         "CREATE TABLE IF NOT EXISTS photos ("
         "  id INTEGER PRIMARY KEY,"
         "  path TEXT UNIQUE NOT NULL,"
         "  added_at INTEGER)"));
-    q.exec(QStringLiteral(
+    execChecked(q, QStringLiteral(
         "CREATE TABLE IF NOT EXISTS tags ("
         "  id INTEGER PRIMARY KEY,"
         "  name TEXT UNIQUE NOT NULL COLLATE NOCASE)"));
-    q.exec(QStringLiteral(
+    execChecked(q, QStringLiteral(
         "CREATE TABLE IF NOT EXISTS photo_tags ("
         "  photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,"
         "  tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,"
         "  PRIMARY KEY (photo_id, tag_id))"));
     // The PK indexes (photo_id, tag_id); add the reverse so tag->photo lookups
     // (every tag/category query joins photo_tags by tag_id) don't scan the table.
-    q.exec(QStringLiteral(
+    execChecked(q, QStringLiteral(
         "CREATE INDEX IF NOT EXISTS idx_photo_tags_tag ON photo_tags(tag_id)"));
-    q.exec(QStringLiteral(
+    execChecked(q, QStringLiteral(
         "CREATE TABLE IF NOT EXISTS folders ("
         "  id INTEGER PRIMARY KEY,"
         "  path TEXT UNIQUE NOT NULL,"
@@ -248,7 +282,7 @@ void Database::migrate_1_to_2()
 {
     if (!hasColumn(QStringLiteral("folders"), QStringLiteral("enabled"))) {
         QSqlQuery q(m_db);
-        q.exec(QStringLiteral("ALTER TABLE folders ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1"));
+        execChecked(q, QStringLiteral("ALTER TABLE folders ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1"));
     }
 }
 
@@ -259,9 +293,9 @@ void Database::migrate_2_to_3()
     // path, or inode.
     QSqlQuery q(m_db);
     if (!hasColumn(QStringLiteral("photos"), QStringLiteral("hash")))
-        q.exec(QStringLiteral("ALTER TABLE photos ADD COLUMN hash TEXT"));
-    q.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS idx_photos_hash ON photos(hash)"));
-    q.exec(QStringLiteral(
+        execChecked(q, QStringLiteral("ALTER TABLE photos ADD COLUMN hash TEXT"));
+    execChecked(q, QStringLiteral("CREATE INDEX IF NOT EXISTS idx_photos_hash ON photos(hash)"));
+    execChecked(q, QStringLiteral(
         "CREATE TABLE IF NOT EXISTS content_tags ("
         "  hash TEXT NOT NULL,"
         "  tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,"
@@ -275,14 +309,14 @@ void Database::migrate_3_to_4()
     // consequent into photo_tags/content_tags too. CHECK blocks a tag implying
     // itself; cycles are blocked in the UI.
     QSqlQuery q(m_db);
-    q.exec(QStringLiteral(
+    execChecked(q, QStringLiteral(
         "CREATE TABLE IF NOT EXISTS tag_implications ("
         "  antecedent_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,"
         "  consequent_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,"
         "  PRIMARY KEY (antecedent_id, consequent_id),"
         "  CHECK (antecedent_id <> consequent_id))"));
     // Reverse lookups (closure walks the consequent side too).
-    q.exec(QStringLiteral(
+    execChecked(q, QStringLiteral(
         "CREATE INDEX IF NOT EXISTS idx_tag_implications_consequent "
         "ON tag_implications(consequent_id)"));
 }
@@ -292,13 +326,13 @@ void Database::migrate_4_to_5()
     // Tag categories: a tag may belong to one category, which carries a palette
     // slot. Deleting a category leaves its tags in place, uncategorized.
     QSqlQuery q(m_db);
-    q.exec(QStringLiteral(
+    execChecked(q, QStringLiteral(
         "CREATE TABLE IF NOT EXISTS tag_categories ("
         "  id INTEGER PRIMARY KEY,"
         "  name TEXT UNIQUE NOT NULL COLLATE NOCASE,"
         "  color_slot INTEGER NOT NULL DEFAULT 0)"));
     if (!hasColumn(QStringLiteral("tags"), QStringLiteral("category_id"))) {
-        q.exec(QStringLiteral(
+        execChecked(q, QStringLiteral(
             "ALTER TABLE tags ADD COLUMN category_id INTEGER "
             "REFERENCES tag_categories(id) ON DELETE SET NULL"));
     }
@@ -311,9 +345,9 @@ void Database::migrate_5_to_6()
     // the one tag also marked system = 1, so it sorts first and is permanent.
     QSqlQuery q(m_db);
     if (!hasColumn(QStringLiteral("tag_categories"), QStringLiteral("system")))
-        q.exec(QStringLiteral("ALTER TABLE tag_categories ADD COLUMN system INTEGER NOT NULL DEFAULT 0"));
+        execChecked(q, QStringLiteral("ALTER TABLE tag_categories ADD COLUMN system INTEGER NOT NULL DEFAULT 0"));
     if (!hasColumn(QStringLiteral("tags"), QStringLiteral("system")))
-        q.exec(QStringLiteral("ALTER TABLE tags ADD COLUMN system INTEGER NOT NULL DEFAULT 0"));
+        execChecked(q, QStringLiteral("ALTER TABLE tags ADD COLUMN system INTEGER NOT NULL DEFAULT 0"));
 }
 
 void Database::migrate_6_to_7()
@@ -322,12 +356,12 @@ void Database::migrate_6_to_7()
     // regular album they have no stored membership, so they live in their own
     // tables rather than the tag system.
     QSqlQuery q(m_db);
-    q.exec(QStringLiteral(
+    execChecked(q, QStringLiteral(
         "CREATE TABLE IF NOT EXISTS smart_albums ("
         "  id INTEGER PRIMARY KEY,"
         "  name TEXT NOT NULL UNIQUE COLLATE NOCASE,"
         "  match_all INTEGER NOT NULL DEFAULT 1)"));
-    q.exec(QStringLiteral(
+    execChecked(q, QStringLiteral(
         "CREATE TABLE IF NOT EXISTS smart_album_tags ("
         "  smart_album_id INTEGER NOT NULL REFERENCES smart_albums(id) ON DELETE CASCADE,"
         "  tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,"
@@ -340,8 +374,8 @@ void Database::migrate_7_to_8()
     // the worker migration for pre-existing rows (see LibraryWorker).
     QSqlQuery q(m_db);
     if (!hasColumn(QStringLiteral("photos"), QStringLiteral("taken_at")))
-        q.exec(QStringLiteral("ALTER TABLE photos ADD COLUMN taken_at INTEGER"));
-    q.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS idx_photos_taken_at ON photos(taken_at)"));
+        execChecked(q, QStringLiteral("ALTER TABLE photos ADD COLUMN taken_at INTEGER"));
+    execChecked(q, QStringLiteral("CREATE INDEX IF NOT EXISTS idx_photos_taken_at ON photos(taken_at)"));
 }
 
 void Database::migrate_17_to_18()
@@ -351,9 +385,9 @@ void Database::migrate_17_to_18()
     // and tags are created by ensureAutoTags() on open.
     QSqlQuery q(m_db);
     if (!hasColumn(QStringLiteral("photos"), QStringLiteral("width")))
-        q.exec(QStringLiteral("ALTER TABLE photos ADD COLUMN width INTEGER"));
+        execChecked(q, QStringLiteral("ALTER TABLE photos ADD COLUMN width INTEGER"));
     if (!hasColumn(QStringLiteral("photos"), QStringLiteral("height")))
-        q.exec(QStringLiteral("ALTER TABLE photos ADD COLUMN height INTEGER"));
+        execChecked(q, QStringLiteral("ALTER TABLE photos ADD COLUMN height INTEGER"));
 }
 
 void Database::migrate_8_to_9()
@@ -366,14 +400,14 @@ void Database::migrate_8_to_9()
     legacy.prepare(QStringLiteral(
         "SELECT id FROM tag_categories WHERE name = ? AND system = 1"));
     legacy.addBindValue(QStringLiteral("Albums"));
-    legacy.exec();
+    execChecked(legacy);
     if (!legacy.next())
         return;
     const int legacyId = legacy.value(0).toInt();
     QSqlQuery cur(m_db);
     cur.prepare(QStringLiteral("SELECT id FROM tag_categories WHERE name = ?"));
     cur.addBindValue(storedName);
-    cur.exec();
+    execChecked(cur);
     if (cur.next()) {
         // Both exist (an older build re-created the bare one): fold the legacy
         // row's albums into the namespaced one and drop it.
@@ -381,17 +415,17 @@ void Database::migrate_8_to_9()
         mv.prepare(QStringLiteral("UPDATE tags SET category_id = ? WHERE category_id = ?"));
         mv.addBindValue(cur.value(0).toInt());
         mv.addBindValue(legacyId);
-        mv.exec();
+        execChecked(mv);
         QSqlQuery del(m_db);
         del.prepare(QStringLiteral("DELETE FROM tag_categories WHERE id = ?"));
         del.addBindValue(legacyId);
-        del.exec();
+        execChecked(del);
     } else {
         QSqlQuery ren(m_db);
         ren.prepare(QStringLiteral("UPDATE tag_categories SET name = ? WHERE id = ?"));
         ren.addBindValue(storedName);
         ren.addBindValue(legacyId);
-        ren.exec();
+        execChecked(ren);
     }
 }
 
@@ -402,12 +436,12 @@ void Database::migrate_9_to_10()
     // retention policy can prune archive rows with no live photo).
     QSqlQuery q(m_db);
     if (!hasColumn(QStringLiteral("photos"), QStringLiteral("mtime")))
-        q.exec(QStringLiteral("ALTER TABLE photos ADD COLUMN mtime INTEGER"));
+        execChecked(q, QStringLiteral("ALTER TABLE photos ADD COLUMN mtime INTEGER"));
     if (!hasColumn(QStringLiteral("photos"), QStringLiteral("size")))
-        q.exec(QStringLiteral("ALTER TABLE photos ADD COLUMN size INTEGER"));
+        execChecked(q, QStringLiteral("ALTER TABLE photos ADD COLUMN size INTEGER"));
     if (!hasColumn(QStringLiteral("photos"), QStringLiteral("sidecar_written_at")))
-        q.exec(QStringLiteral("ALTER TABLE photos ADD COLUMN sidecar_written_at INTEGER"));
-    q.exec(QStringLiteral(
+        execChecked(q, QStringLiteral("ALTER TABLE photos ADD COLUMN sidecar_written_at INTEGER"));
+    execChecked(q, QStringLiteral(
         "CREATE TABLE IF NOT EXISTS orphaned_hashes ("
         "  hash TEXT PRIMARY KEY,"
         "  orphaned_at INTEGER NOT NULL)"));
@@ -419,7 +453,7 @@ void Database::migrate_9_to_10()
         "SELECT DISTINCT hash, ? FROM content_tags "
         "WHERE hash NOT IN (SELECT hash FROM photos WHERE hash IS NOT NULL)"));
     seed.addBindValue(QDateTime::currentSecsSinceEpoch());
-    seed.exec();
+    execChecked(seed);
 }
 
 void Database::migrate_10_to_11()
@@ -428,7 +462,7 @@ void Database::migrate_10_to_11()
     // due for a rewrite. Drained by the worker's flush. ON DELETE CASCADE drops a
     // photo's pending entry when the row goes away.
     QSqlQuery q(m_db);
-    q.exec(QStringLiteral(
+    execChecked(q, QStringLiteral(
         "CREATE TABLE IF NOT EXISTS sidecar_dirty ("
         "  photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE)"));
 }
@@ -441,7 +475,7 @@ void Database::migrate_11_to_12()
     // the queue is the complete record of what needs writing — fed on every tag
     // change — so nothing re-queues a whole folder just because it was re-enabled.
     QSqlQuery q(m_db);
-    q.exec(QStringLiteral(
+    execChecked(q, QStringLiteral(
         "INSERT OR IGNORE INTO sidecar_dirty(photo_id) "
         "SELECT DISTINCT pt.photo_id FROM photo_tags pt "
         "JOIN photos p ON p.id = pt.photo_id "
@@ -465,13 +499,14 @@ void Database::migrate_12_to_13()
     // into the existing row rather than hitting the UNIQUE constraint.
     QVector<QPair<int, QString>> tags, cats;
     {
-        QSqlQuery q(QStringLiteral("SELECT id, name FROM tags WHERE name LIKE '%|%'"), m_db);
+        QSqlQuery q(m_db);
+        execChecked(q, QStringLiteral("SELECT id, name FROM tags WHERE name LIKE '%|%'"));
         while (q.next())
             tags.append({q.value(0).toInt(), q.value(1).toString()});
     }
     {
-        QSqlQuery q(QStringLiteral(
-            "SELECT id, name FROM tag_categories WHERE name LIKE '%|%'"), m_db);
+        QSqlQuery q(m_db);
+        execChecked(q, QStringLiteral("SELECT id, name FROM tag_categories WHERE name LIKE '%|%'"));
         while (q.next())
             cats.append({q.value(0).toInt(), q.value(1).toString()});
     }
@@ -492,7 +527,7 @@ void Database::normalizeNameRows(const QVector<QPair<int, QString>> &tags,
         sel.prepare(QStringLiteral("SELECT id FROM tags WHERE name = ? AND id <> ?"));
         sel.addBindValue(target);
         sel.addBindValue(oldId);
-        sel.exec();
+        execChecked(sel);
         if (sel.next())
             existing = sel.value(0).toInt();
 
@@ -501,7 +536,7 @@ void Database::normalizeNameRows(const QVector<QPair<int, QString>> &tags,
             ren.prepare(QStringLiteral("UPDATE tags SET name = ? WHERE id = ?"));
             ren.addBindValue(target);
             ren.addBindValue(oldId);
-            ren.exec();
+            execChecked(ren);
             continue;
         }
 
@@ -520,7 +555,7 @@ void Database::normalizeNameRows(const QVector<QPair<int, QString>> &tags,
         sel.prepare(QStringLiteral("SELECT id FROM tag_categories WHERE name = ? AND id <> ?"));
         sel.addBindValue(target);
         sel.addBindValue(oldId);
-        sel.exec();
+        execChecked(sel);
         if (sel.next())
             existing = sel.value(0).toInt();
 
@@ -529,18 +564,18 @@ void Database::normalizeNameRows(const QVector<QPair<int, QString>> &tags,
             ren.prepare(QStringLiteral("UPDATE tag_categories SET name = ? WHERE id = ?"));
             ren.addBindValue(target);
             ren.addBindValue(oldId);
-            ren.exec();
+            execChecked(ren);
             continue;
         }
         QSqlQuery mv(m_db);
         mv.prepare(QStringLiteral("UPDATE tags SET category_id = ? WHERE category_id = ?"));
         mv.addBindValue(existing);
         mv.addBindValue(oldId);
-        mv.exec();
+        execChecked(mv);
         QSqlQuery drop(m_db);
         drop.prepare(QStringLiteral("DELETE FROM tag_categories WHERE id = ?"));
         drop.addBindValue(oldId);
-        drop.exec();
+        execChecked(drop);
     }
 }
 
@@ -552,7 +587,7 @@ void Database::migrate_13_to_14()
     // them. Non-destructive: the value is re-derivable (mtime stays the fallback),
     // so no backup is needed.
     QSqlQuery q(m_db);
-    q.exec(QStringLiteral(
+    execChecked(q, QStringLiteral(
         "UPDATE photos SET taken_at = NULL WHERE "
         "lower(path) LIKE '%.mp4' OR lower(path) LIKE '%.m4v' OR lower(path) LIKE '%.webm' "
         "OR lower(path) LIKE '%.mkv' OR lower(path) LIKE '%.mov' OR lower(path) LIKE '%.avi'"));
@@ -577,7 +612,8 @@ QVector<QPair<int, QString>> Database::rowsNeedingNormalizing(const QString &tab
                                                               const QString &nameColumn)
 {
     QVector<QPair<int, QString>> out;
-    QSqlQuery q(QStringLiteral("SELECT %1, %2 FROM %3").arg(idColumn, nameColumn, table), m_db);
+    QSqlQuery q(m_db);
+    execChecked(q, QStringLiteral("SELECT %1, %2 FROM %3").arg(idColumn, nameColumn, table));
     while (q.next()) {
         const QString name = q.value(1).toString();
         if (sanitizeName(name) != name)
@@ -615,7 +651,7 @@ void Database::migrate_15_to_16()
             sel.prepare(QStringLiteral("SELECT 1 FROM smart_albums WHERE name = ? AND id <> ?"));
             sel.addBindValue(target);
             sel.addBindValue(sa.first);
-            sel.exec();
+            execChecked(sel);
             if (!sel.next())
                 break;
             target = QStringLiteral("%1 (%2)").arg(base).arg(n);
@@ -624,7 +660,7 @@ void Database::migrate_15_to_16()
         ren.prepare(QStringLiteral("UPDATE smart_albums SET name = ? WHERE id = ?"));
         ren.addBindValue(target);
         ren.addBindValue(sa.first);
-        ren.exec();
+        execChecked(ren);
     }
     // Aliases are plain redirects, so one whose sanitized name is already taken
     // (by another alias or by a tag) is simply dropped.
@@ -638,7 +674,7 @@ void Database::migrate_15_to_16()
         if (!taken)
             q.addBindValue(target);
         q.addBindValue(a.first);
-        q.exec();
+        execChecked(q);
     }
 }
 
@@ -659,11 +695,12 @@ void Database::migrate_16_to_17()
     // backup gate above runs when there are rows to convert.
     if (!hasColumn(QStringLiteral("smart_albums"), QStringLiteral("query"))) {
         QSqlQuery add(m_db);
-        add.exec(QStringLiteral("ALTER TABLE smart_albums ADD COLUMN query TEXT"));
+        execChecked(add, QStringLiteral("ALTER TABLE smart_albums ADD COLUMN query TEXT"));
     }
     QVector<QPair<int, bool>> rows;
     {
-        QSqlQuery q(QStringLiteral("SELECT id, match_all FROM smart_albums WHERE query IS NULL"), m_db);
+        QSqlQuery q(m_db);
+        execChecked(q, QStringLiteral("SELECT id, match_all FROM smart_albums WHERE query IS NULL"));
         while (q.next())
             rows.append({q.value(0).toInt(), q.value(1).toInt() != 0});
     }
@@ -674,7 +711,7 @@ void Database::migrate_16_to_17()
             "SELECT t.id, t.name FROM smart_album_tags s JOIN tags t ON t.id = s.tag_id "
             "WHERE s.smart_album_id = ? ORDER BY t.name COLLATE NOCASE"));
         t.addBindValue(row.first);
-        t.exec();
+        execChecked(t);
         while (t.next())
             leaves.append(oql::Node::tag(t.value(0).toInt(), t.value(1).toString()));
         oql::Node query;
@@ -686,7 +723,7 @@ void Database::migrate_16_to_17()
         up.prepare(QStringLiteral("UPDATE smart_albums SET query = ? WHERE id = ?"));
         up.addBindValue(QString::fromUtf8(oql::toJsonText(query)));
         up.addBindValue(row.first);
-        up.exec();
+        execChecked(up);
     }
 }
 
@@ -702,18 +739,23 @@ bool Database::legacyAlbumsNeedRename()
     return q.next();
 }
 
-void Database::backupDatabase(int fromVersion)
+bool Database::backupDatabase(int fromVersion)
 {
     const QString path = m_db.databaseName();
     if (path.isEmpty() || path == QStringLiteral(":memory:"))
-        return; // nothing to copy for an in-memory database
+        return true; // nothing to copy for an in-memory database
     const QString target = QStringLiteral("%1.bak-v%2").arg(path).arg(fromVersion);
     QFile::remove(target); // VACUUM INTO refuses to overwrite an existing file
     QString escaped = target;
     escaped.replace(QLatin1Char('\''), QStringLiteral("''"));
     QSqlQuery q(m_db);
-    q.exec(QStringLiteral("VACUUM INTO '%1'").arg(escaped));
+    if (!q.exec(QStringLiteral("VACUUM INTO '%1'").arg(escaped))) {
+        m_lastError = QStringLiteral("could not write the backup %1: %2")
+                          .arg(target, q.lastError().text().trimmed());
+        return false;
+    }
     pruneBackups(path);
+    return true;
 }
 
 void Database::pruneBackups(const QString &dbPath)
