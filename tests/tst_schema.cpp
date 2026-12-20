@@ -4,7 +4,9 @@
 
 #include <QtTest>
 
+#include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QHash>
 #include <QSet>
 #include <QSqlDatabase>
@@ -42,6 +44,9 @@ private slots:
     void normalizesQuotesAndWhitespaceInNames();
     void upgradesToV17ConvertsSmartAlbumsToQueries();
     void upgradesToV18AddsDimensionsAndAutoTags();
+    void failedStepRollsBackAndKeepsOldVersion();
+    void failedBackupAbortsTheUpgrade();
+    void oneBackupPerUpgradeKeepsThePreUpgradeCopy();
 
 private:
     // Count rows in orphaned_hashes matching `hash` (-1 if the table is absent).
@@ -602,6 +607,129 @@ void TestSchema::upgradesToV18AddsDimensionsAndAutoTags()
         QSqlDatabase::removeDatabase(QStringLiteral("c_v18"));
     }
     QVERIFY(backupFiles().isEmpty()); // additive: no backup written
+}
+
+// Rewind a current library to v16 with two unconverted smart albums, so the
+// v17 conversion has rows to write.
+static QString v16SmartAlbumFixture()
+{
+    return QStringLiteral(
+        "ALTER TABLE smart_albums DROP COLUMN query;"
+        "INSERT INTO smart_albums(id, name, match_all) VALUES (1, 'First', 1);"
+        "INSERT INTO smart_albums(id, name, match_all) VALUES (2, 'Second', 1);"
+        "PRAGMA user_version = 16;");
+}
+
+void TestSchema::failedStepRollsBackAndKeepsOldVersion()
+{
+    {
+        Database db;
+        QVERIFY(db.open(dbPath(), QStringLiteral("c_fail_seed")));
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("c_fail_seed"));
+    // SQLite refusing a write mid-step (disk full, I/O error, a corrupt page)
+    // is simulated by a trigger that aborts the second album's conversion, after
+    // the first has already been written.
+    execRaw(dbPath(), v16SmartAlbumFixture());
+    {
+        // execRaw splits on ';', so the trigger body goes in whole on its own.
+        const QString conn = QStringLiteral("c_fail_trigger");
+        QSqlDatabase raw = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+        raw.setDatabaseName(dbPath());
+        QVERIFY(raw.open());
+        QSqlQuery q(raw);
+        QVERIFY2(q.exec(QStringLiteral(
+                     "CREATE TRIGGER no_second BEFORE UPDATE ON smart_albums "
+                     "WHEN NEW.id = 2 BEGIN SELECT RAISE(ABORT, 'disk full'); END")),
+                 qPrintable(q.lastError().text()));
+        raw.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("c_fail_trigger"));
+
+    {
+        Database db;
+        QVERIFY(!db.open(dbPath(), QStringLiteral("c_fail")));
+        QVERIFY(!db.schemaTooNew());
+        QVERIFY(db.lastError().contains(QStringLiteral("disk full")));
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("c_fail"));
+
+    // The step was rolled back whole: still v16, and the first album's query is
+    // not half-written either (the column it would live in is gone again).
+    QCOMPARE(readUserVersion(dbPath()), 16);
+    const QString conn = QStringLiteral("c_fail_check");
+    {
+        QSqlDatabase raw = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+        raw.setDatabaseName(dbPath());
+        QVERIFY(raw.open());
+        QSqlQuery q(QStringLiteral("PRAGMA table_info(smart_albums)"), raw);
+        QStringList columns;
+        while (q.next())
+            columns << q.value(1).toString();
+        QVERIFY(!columns.contains(QStringLiteral("query")));
+    }
+    QSqlDatabase::removeDatabase(conn);
+}
+
+void TestSchema::failedBackupAbortsTheUpgrade()
+{
+    {
+        Database db;
+        QVERIFY(db.open(dbPath(), QStringLiteral("c_bak_seed")));
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("c_bak_seed"));
+    execRaw(dbPath(), v16SmartAlbumFixture());
+    // A directory squatting on the backup's path makes VACUUM INTO fail; the
+    // non-additive step must then not run without its safety copy.
+    QVERIFY(QDir().mkpath(dbPath() + QStringLiteral(".bak-v16")));
+
+    {
+        Database db;
+        QVERIFY(!db.open(dbPath(), QStringLiteral("c_bak")));
+        QVERIFY(!db.schemaTooNew());
+        QVERIFY(!db.lastError().isEmpty());
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("c_bak"));
+    QCOMPARE(readUserVersion(dbPath()), 16);
+}
+
+void TestSchema::oneBackupPerUpgradeKeepsThePreUpgradeCopy()
+{
+    // Three gated steps fire on this library (v13: '|' names, v16: doubled
+    // whitespace, v17: smart albums). One upgrade must leave one backup of the
+    // library as it was before any of them ran, and pruning to the two most
+    // recent must only ever retire copies from earlier upgrades.
+    {
+        Database db;
+        QVERIFY(db.open(dbPath(), QStringLiteral("c_one_seed")));
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("c_one_seed"));
+    execRaw(dbPath(), QStringLiteral(
+        "INSERT INTO tags(id, name) VALUES (10, 'a|b');"
+        "INSERT INTO tags(id, name) VALUES (11, 'two  spaces');"
+        "INSERT INTO smart_albums(id, name, match_all) VALUES (1, 'First', 1);"
+        "PRAGMA user_version = 12;"));
+    // Two copies left behind by earlier upgrades, oldest first.
+    const QDateTime longAgo = QDateTime::currentDateTimeUtc().addDays(-30);
+    for (int v : {3, 7}) {
+        QFile f(dbPath() + QStringLiteral(".bak-v%1").arg(v));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("old");
+        QVERIFY(f.flush()); // or close() would write, stamping the file "now"
+        QVERIFY(f.setFileTime(longAgo.addDays(v), QFileDevice::FileModificationTime));
+    }
+
+    {
+        Database db;
+        QVERIFY(db.open(dbPath(), QStringLiteral("c_one")));
+        QCOMPARE(readUserVersion(dbPath()), Database::currentSchemaVersion());
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("c_one"));
+
+    QStringList files = backupFiles();
+    files.sort();
+    QCOMPARE(files, QStringList({QStringLiteral("library.db.bak-v12"),
+                                 QStringLiteral("library.db.bak-v7")}));
 }
 
 QTEST_GUILESS_MAIN(TestSchema)

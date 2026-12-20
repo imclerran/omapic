@@ -50,6 +50,7 @@ private slots:
     void flushSkipsDisabledFolderUntilReenabled();
     void rescanPrunesOldRemovedTags();
     void rescanReportsWhetherAnythingChanged();
+    void rescanLeavesUnavailableRootsAlone();
     void migrationReportsWhetherAnythingChanged();
     void readDisplaySizeOfPlainImage();
     void orientedSizeSwapsForRotatedExif();
@@ -503,6 +504,43 @@ void TestImport::rescanReportsWhetherAnythingChanged()
     m_worker->rescan(/*retentionDays=*/0);
     QCOMPARE(spy.count(), 1);
     QCOMPARE(spy.takeFirst().at(0).toBool(), true);
+}
+
+void TestImport::rescanLeavesUnavailableRootsAlone()
+{
+    // A registered folder that is not there at all (an unplugged drive, an
+    // unmounted share) must not read as "every file was deleted": its rows stay,
+    // nothing is orphaned, and the rescan reports no change.
+    const QString photo = pics() + QStringLiteral("/keep.jpg");
+    writeFile(photo, "bytes");
+    const int id = importAndId(photo);
+    QVERIFY(id > 0);
+
+    const QString parked = m_dir->filePath(QStringLiteral("parked"));
+    QVERIFY(QDir().rename(pics(), parked)); // the whole root vanishes
+
+    QSignalSpy spy(m_worker, &LibraryWorker::rescanFinished);
+    m_worker->rescan(/*retentionDays=*/0);
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(spy.takeFirst().at(0).toBool(), false);
+    {
+        Database db;
+        QVERIFY(db.open(dbFile(), QStringLiteral("gone")));
+        QCOMPARE(db.loadPhotos().size(), 1);
+        QCOMPARE(db.loadPhotos().first().id, id);
+        QCOMPARE(db.rememberedRemovedCount(), 0);
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("gone"));
+
+    // The drive comes back: the same rows are still current, so nothing changes.
+    QVERIFY(QDir().rename(parked, pics()));
+    m_worker->rescan(/*retentionDays=*/0);
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(spy.takeFirst().at(0).toBool(), false);
+    Database db;
+    QVERIFY(db.open(dbFile(), QStringLiteral("back")));
+    QCOMPARE(db.loadPhotos().size(), 1);
+    QSqlDatabase::removeDatabase(QStringLiteral("back"));
 }
 
 void TestImport::migrationReportsWhetherAnythingChanged()

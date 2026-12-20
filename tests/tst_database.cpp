@@ -70,6 +70,7 @@ private slots:
     void hashFileSamplesLargeFilesAndFullHashesSmall();
     void photosNeedingResampleSelectsLargeLegacyHashes();
     void orphanHashLifecycleAcrossRemovalAndReimport();
+    void setPhotoHashClearsOrphanMarker();
     void sidecarDirtyQueueEnqueueDequeue();
     void sidecarTagsForPhotoClassifies();
     void activePhotoIdsExcludeDisabledFolders();
@@ -114,6 +115,7 @@ private slots:
     void resolveTagNameAndEnsureTagFollowAliases();
     void createAliasWithoutExistingTagAddsRedirectOnly();
     void createAliasMergesExistingTagAcrossAllTables();
+    void createAliasMergeKeepsMergedTagsAliases();
     void createAliasRejectsSelfNameAndDuplicate();
     void removeAliasKeepsCanonicalTag();
     void deletingCanonicalTagCascadesAliases();
@@ -134,6 +136,7 @@ private slots:
 private:
     // Map a tag list to {name: count} for order-independent assertions.
     static QHash<QString, int> countsByName(const QVector<TagInfo> &tags);
+    int orphanRows(const QString &hash); // rows in orphaned_hashes for `hash`
 
     Database *m_db = nullptr;
     QString m_conn;
@@ -145,6 +148,15 @@ QHash<QString, int> TestDatabase::countsByName(const QVector<TagInfo> &tags)
     for (const TagInfo &t : tags)
         m.insert(t.name, t.count);
     return m;
+}
+
+int TestDatabase::orphanRows(const QString &hash)
+{
+    QSqlQuery q(QSqlDatabase::database(m_conn));
+    q.prepare(QStringLiteral("SELECT COUNT(*) FROM orphaned_hashes WHERE hash = ?"));
+    q.addBindValue(hash);
+    q.exec();
+    return q.next() ? q.value(0).toInt() : -1;
 }
 
 void TestDatabase::init()
@@ -735,6 +747,25 @@ void TestDatabase::nameInputStripsPipe()
     QCOMPARE(m_db->categoryName(cat), QStringLiteral("p/q"));
     m_db->renameCategory(cat, QStringLiteral("r|s"));
     QCOMPARE(m_db->categoryName(cat), QStringLiteral("r/s"));
+}
+
+void TestDatabase::setPhotoHashClearsOrphanMarker()
+{
+    // A hash whose last photo went away is marked orphaned (a retention
+    // candidate). When a not-yet-hashed row later turns out to have that very
+    // content (the legacy backfill, a rekey), the marker must go, or the next
+    // retention pass would prune the archive of a live photo.
+    const QString hash = QStringLiteral("HASH_BACK");
+    const int tag = m_db->ensureTag(QStringLiteral("remembered"));
+    const int gone = m_db->insertPhoto(QStringLiteral("/x/old.jpg"), hash);
+    m_db->linkTagToContent(gone, tag);
+    m_db->rememberContentTag(hash, tag);
+    m_db->deletePhoto(gone);
+    QCOMPARE(orphanRows(hash), 1);
+
+    const int unhashed = m_db->insertPhoto(QStringLiteral("/x/new.jpg"), QString());
+    m_db->setPhotoHash(unhashed, hash);
+    QCOMPARE(orphanRows(hash), 0);
 }
 
 void TestDatabase::sidecarDirtyQueueEnqueueDequeue()
@@ -1690,6 +1721,27 @@ void TestDatabase::createAliasMergesExistingTagAcrossAllTables()
     const QList<int> dirty = m_db->sidecarDirtyIds();
     QVERIFY(dirty.contains(pB));
     QVERIFY(dirty.contains(pBoth));
+}
+
+void TestDatabase::createAliasMergeKeepsMergedTagsAliases()
+{
+    // "colour" already answers to "hue". Aliasing "colour" to "color" merges the
+    // tag away; the alias it carried must follow it to the survivor rather than
+    // vanish with the deleted row.
+    const int color = m_db->ensureTag(QStringLiteral("color"));
+    const int colour = m_db->ensureTag(QStringLiteral("colour"));
+    QVERIFY(m_db->createAlias(QStringLiteral("hue"), colour));
+
+    QVERIFY(m_db->createAlias(QStringLiteral("colour"), color));
+
+    QCOMPARE(m_db->tagIdByName(QStringLiteral("colour")), -1);
+    QCOMPARE(m_db->resolveTagName(QStringLiteral("colour")), color);
+    QCOMPARE(m_db->resolveTagName(QStringLiteral("hue")), color);
+    QStringList names;
+    for (const AliasInfo &a : m_db->loadAliases())
+        names << a.aliasName;
+    names.sort();
+    QCOMPARE(names, QStringList({QStringLiteral("colour"), QStringLiteral("hue")}));
 }
 
 void TestDatabase::createAliasRejectsSelfNameAndDuplicate()

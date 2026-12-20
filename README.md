@@ -40,9 +40,11 @@ Your library lives in a small SQLite database at
 migrated in place on the next launch — no action needed. A library written by a
 *newer* Omapic than the one you're running is refused rather than risk damaging
 it; update Omapic (or restore a backup) to open it again. Before a non-trivial
-(non-additive) upgrade, Omapic writes a backup beside the library at
+(non-additive) upgrade, Omapic writes one backup beside the library at
 `~/.local/share/omapic/library.db.bak-v<N>` (the two most recent are kept), so
-there's always a pre-upgrade copy to fall back on. The first launch after upgrading
+there's always a pre-upgrade copy to fall back on. If a step of the upgrade
+cannot complete, it is rolled back, the library stays at its previous version,
+and the error is shown instead of the gallery. The first launch after upgrading
 to a version with automatic tags reads every photo's dimensions once (videos via
 `ffprobe`) under "Preparing library…".
 

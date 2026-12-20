@@ -41,6 +41,9 @@ public:
     // version is newer than this build understands. Lets the UI show a clear
     // "update Omapic" message instead of a generic failure.
     bool schemaTooNew() const { return m_schemaTooNew; }
+    // Why the most recent open() failed to upgrade the library (the SQLite
+    // error of the statement or backup that failed), empty otherwise.
+    QString lastError() const { return m_lastError; }
     // The schema version this build writes (PRAGMA user_version). Exposed so tests
     // can assert an upgraded library lands on it.
     static int currentSchemaVersion();
@@ -416,8 +419,10 @@ private:
     // Upgrade the open database from `fromVersion` to kSchemaVersion by running the
     // numbered migration steps in order. Each step runs in its own transaction and
     // writes user_version at the end, so an interrupted upgrade resumes from the
-    // last completed step. Returns false if a step fails. fromVersion == 0 runs the
-    // whole ladder (a fresh or pre-versioning database).
+    // last completed step. A step whose statement fails is rolled back whole and
+    // the upgrade stops there (returns false, see lastError), leaving the library
+    // at the last version that completed. fromVersion == 0 runs the whole ladder
+    // (a fresh or pre-versioning database).
     bool runMigrations(int fromVersion);
     // Numbered, idempotent migration steps (keyed by target version). Each keeps
     // the hasColumn / IF NOT EXISTS guards so re-running is harmless.
@@ -461,11 +466,17 @@ private:
     // system category is present). Gates the pre-migration backup so a fresh
     // library isn't backed up pointlessly.
     bool legacyAlbumsNeedRename();
-    // Copy the database to "<path>.bak-v<fromVersion>" via VACUUM INTO before a
-    // non-additive migration. No-op for an in-memory database. Keeps the two most
-    // recent backups.
-    void backupDatabase(int fromVersion);
+    // Copy the database to "<path>.bak-v<fromVersion>" via VACUUM INTO before the
+    // first non-additive step of an upgrade. No-op for an in-memory database.
+    // Keeps the two most recent backups. Returns false (with lastError set) when
+    // the copy could not be written, so the upgrade stops before touching rows.
+    bool backupDatabase(int fromVersion);
     void pruneBackups(const QString &dbPath);
+    // Run a statement, recording the first failure in m_lastError. Migration
+    // steps use these for every statement so runMigrations can roll a failed
+    // step back instead of stamping a half-applied schema as done.
+    bool execChecked(QSqlQuery &q);
+    bool execChecked(QSqlQuery &q, const QString &sql);
 
     // Orphan-hash upkeep (schema v10+). A hash is "orphaned" while it has
     // content_tags archive rows but no live photo row — the retention policy
@@ -482,4 +493,5 @@ private:
     int m_autoTagIds[5] = {-1, -1, -1, -1, -1}; // indexed by autotags::Kind
     QSet<int> m_autoTagIdSet; // the valid m_autoTagIds, for cheap isAutoTag() in bulk paths
     bool m_schemaTooNew = false; // set by open() when the library is from a newer build
+    QString m_lastError;         // see lastError()
 };
