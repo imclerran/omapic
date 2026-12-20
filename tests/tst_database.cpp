@@ -114,6 +114,7 @@ private slots:
     void resolveTagNameAndEnsureTagFollowAliases();
     void createAliasWithoutExistingTagAddsRedirectOnly();
     void createAliasMergesExistingTagAcrossAllTables();
+    void createAliasMergeKeepsMergedTagsAliases();
     void createAliasRejectsSelfNameAndDuplicate();
     void removeAliasKeepsCanonicalTag();
     void deletingCanonicalTagCascadesAliases();
@@ -1690,6 +1691,27 @@ void TestDatabase::createAliasMergesExistingTagAcrossAllTables()
     const QList<int> dirty = m_db->sidecarDirtyIds();
     QVERIFY(dirty.contains(pB));
     QVERIFY(dirty.contains(pBoth));
+}
+
+void TestDatabase::createAliasMergeKeepsMergedTagsAliases()
+{
+    // "colour" already answers to "hue". Aliasing "colour" to "color" merges the
+    // tag away; the alias it carried must follow it to the survivor rather than
+    // vanish with the deleted row.
+    const int color = m_db->ensureTag(QStringLiteral("color"));
+    const int colour = m_db->ensureTag(QStringLiteral("colour"));
+    QVERIFY(m_db->createAlias(QStringLiteral("hue"), colour));
+
+    QVERIFY(m_db->createAlias(QStringLiteral("colour"), color));
+
+    QCOMPARE(m_db->tagIdByName(QStringLiteral("colour")), -1);
+    QCOMPARE(m_db->resolveTagName(QStringLiteral("colour")), color);
+    QCOMPARE(m_db->resolveTagName(QStringLiteral("hue")), color);
+    QStringList names;
+    for (const AliasInfo &a : m_db->loadAliases())
+        names << a.aliasName;
+    names.sort();
+    QCOMPARE(names, QStringList({QStringLiteral("colour"), QStringLiteral("hue")}));
 }
 
 void TestDatabase::createAliasRejectsSelfNameAndDuplicate()

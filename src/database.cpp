@@ -599,11 +599,11 @@ void Database::migrate_14_to_15()
     // primary key (COLLATE NOCASE, like tag names), and ON DELETE CASCADE drops an
     // alias when its canonical tag is deleted. Additive — no backup needed.
     QSqlQuery q(m_db);
-    q.exec(QStringLiteral(
+    execChecked(q, QStringLiteral(
         "CREATE TABLE IF NOT EXISTS tag_aliases ("
         "  alias_name TEXT PRIMARY KEY COLLATE NOCASE,"
         "  tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE)"));
-    q.exec(QStringLiteral(
+    execChecked(q, QStringLiteral(
         "CREATE INDEX IF NOT EXISTS idx_tag_aliases_tag ON tag_aliases(tag_id)"));
 }
 
@@ -2361,6 +2361,7 @@ void Database::mergeTagInto(int fromTagId, int intoTagId)
         {"smart_album_tags", "tag_id"},
         {"tag_implications", "antecedent_id"},
         {"tag_implications", "consequent_id"},
+        {"tag_aliases", "tag_id"}, // the loser's other names now mean the survivor
     };
     for (const auto &r : refs) {
         QSqlQuery up(m_db);
@@ -2368,22 +2369,30 @@ void Database::mergeTagInto(int fromTagId, int intoTagId)
                        .arg(QLatin1String(r[0]), QLatin1String(r[1])));
         up.addBindValue(intoTagId);
         up.addBindValue(fromTagId);
-        up.exec();
+        execChecked(up);
         QSqlQuery del(m_db);
         del.prepare(QStringLiteral("DELETE FROM %1 WHERE %2 = ?")
                         .arg(QLatin1String(r[0]), QLatin1String(r[1])));
         del.addBindValue(fromTagId);
-        del.exec();
+        execChecked(del);
     }
     // The merge can create a self-implication (a -> a); drop any.
     QSqlQuery loop(m_db);
-    loop.exec(QStringLiteral("DELETE FROM tag_implications WHERE antecedent_id = consequent_id"));
+    execChecked(loop, QStringLiteral("DELETE FROM tag_implications WHERE antecedent_id = consequent_id"));
+    // Likewise an alias that is now spelled like the survivor itself.
+    QSqlQuery self(m_db);
+    self.prepare(QStringLiteral(
+        "DELETE FROM tag_aliases WHERE tag_id = ? "
+        "AND alias_name = (SELECT name FROM tags WHERE id = ?)"));
+    self.addBindValue(intoTagId);
+    self.addBindValue(intoTagId);
+    execChecked(self);
     // Smart-album queries name the tag by id too: point them at the survivor.
     rewriteSmartAlbumQueries([&](oql::Node &n) { return oql::replaceTagId(n, fromTagId, intoTagId); });
     QSqlQuery drop(m_db);
     drop.prepare(QStringLiteral("DELETE FROM tags WHERE id = ?"));
     drop.addBindValue(fromTagId);
-    drop.exec();
+    execChecked(drop);
 }
 
 int Database::aliasTarget(const QString &name)
