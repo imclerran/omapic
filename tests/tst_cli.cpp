@@ -80,6 +80,7 @@ private slots:
     void completionBash();
     void completionBashCompletesInsideQuotes();
     void completionBashFolderValues();
+    void completionBashTagWords();
     void completionBashInsertsThroughReadline();
     void completionFish();
     void resolveMediaForView();
@@ -1438,12 +1439,56 @@ void TestCli::completionCommand()
         for (const QString &word : {QStringLiteral("query"), QStringLiteral("slideshow"), QStringLiteral("completion"),
                                     QStringLiteral("include-disabled"), QStringLiteral("loop-videos"),
                                     QStringLiteral("library"), QStringLiteral("tsv"), QStringLiteral("album:"),
-                                    QStringLiteral("cat:"), QStringLiteral("predicates"), QStringLiteral("date")})
+                                    QStringLiteral("cat:"), QStringLiteral("predicates"), QStringLiteral("date"),
+                                    QStringLiteral("tag"), QStringLiteral("untag"), QStringLiteral("dry-run"), QStringLiteral("paths")})
             QVERIFY2(script.contains(word), qPrintable(shell + QStringLiteral(" lacks ") + word));
         // The is: values are fetched from `omapic predicates is` as you type, never
         // baked into the script, so an installed script can't go stale on them.
         QVERIFY2(!script.contains(QStringLiteral("is:untagged")), qPrintable(shell + QStringLiteral(" bakes in is: values")));
     }
+    const QString zsh = cli::completionScript(QStringLiteral("zsh"));
+    QVERIFY(zsh.contains(QStringLiteral("_omapic_tag_or_path")));
+    QVERIFY(zsh.contains(QStringLiteral("'--paths=[")));
+    QVERIFY(zsh.contains(QStringLiteral("--query=[")));
+    const QString fish = cli::completionScript(QStringLiteral("fish"));
+    QVERIFY(fish.contains(QStringLiteral("-l paths -r -F")));
+    QVERIFY(fish.contains(QStringLiteral("-l query -x -a '(__omapic_query_words)'")));
+    QVERIFY(fish.contains(QStringLiteral("__omapic_before_paths")));
+    QVERIFY(!fish.contains(QStringLiteral("'__omapic_sub tag' -f\n")));
+}
+
+void TestCli::completionBashTagWords()
+{
+    QString why;
+    const QString file = bashCompletionFile(&why);
+    if (file.isEmpty())
+        QSKIP(qPrintable(why));
+    seedLibrary();
+    auto complete = [&](const QStringList &words) { return completeBash(file, words); };
+    QVERIFY(complete({QStringLiteral("omapic"), QStringLiteral("ta")}).contains(QStringLiteral("tag")));
+    QVERIFY(complete({QStringLiteral("omapic"), QStringLiteral("un")}).contains(QStringLiteral("untag")));
+    // Bare words before --paths are tag names, for both commands, however many.
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("sun")}), QStringList{QStringLiteral("sunset")});
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("beach"), QStringLiteral("sun")}), QStringList{QStringLiteral("sunset")});
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("untag"), QStringLiteral("peo")}), QStringList{QStringLiteral("people")});
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("--dry-run"), QStringLiteral("sun")}), QStringList{QStringLiteral("sunset")});
+    // From --paths on, words are files: no names offered (readline's default completion takes over).
+    QVERIFY(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("beach"), QStringLiteral("--paths"), QStringLiteral("sun")}).isEmpty());
+    QVERIFY(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("beach"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("sun")}).isEmpty());
+    QVERIFY(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("beach"), QStringLiteral("--paths"), QStringLiteral("="), QStringLiteral("sun")}).isEmpty());
+    // --query completes a query word; --folder the folders.
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--query"), QStringLiteral("is:po")}),
+             QStringList{QStringLiteral("is:portrait")});
+    QVERIFY(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--folder"), m_dir->path() + QStringLiteral("/o")}).contains(path(QStringLiteral("on"))));
+    // The options: the write set, not query's output shapes.
+    const QStringList opts = complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("--")});
+    for (const QString &o : {QStringLiteral("--paths"), QStringLiteral("--query"), QStringLiteral("--dry-run"), QStringLiteral("--folder"),
+                             QStringLiteral("--include-disabled"), QStringLiteral("--strict"), QStringLiteral("--library")})
+        QVERIFY2(opts.contains(o), qPrintable(o));
+    QVERIFY(!opts.contains(QStringLiteral("--count")));
+    QVERIFY(!opts.contains(QStringLiteral("--all-copies")));
+    // After a lone dash the short option is offered too (`--` can only match long ones).
+    QVERIFY(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("-")}).contains(QStringLiteral("-0")));
 }
 
 QString TestCli::bashCompletionFile(QString *skipReason)
