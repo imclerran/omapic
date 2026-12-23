@@ -656,6 +656,40 @@ int runNameList(const Options &opts, Database &db, const QStringList &scope, QTe
     return rows.isEmpty() ? kExitNoMatches : kExitMatches;
 }
 
+// --- The folders ---------------------------------------------------------------
+
+// `omapic folders`: every registered root, enabled or not, in path order, with
+// the number of photo rows under it (the figure Settings > Library shows).
+int runFolders(const Options &opts, Database &db, QTextStream &out)
+{
+    const QVector<FolderInfo> folders = db.loadFolders();
+    switch (opts.output) {
+    case Output::Json:
+    case Output::Jsonl: {
+        QVector<QJsonObject> objects;
+        for (const FolderInfo &f : folders)
+            objects.append({{QStringLiteral("path"), f.path},
+                            {QStringLiteral("count"), f.count},
+                            {QStringLiteral("enabled"), f.enabled}});
+        printJson(objects, opts.output, out);
+        break;
+    }
+    case Output::Counts:
+        for (const FolderInfo &f : folders)
+            out << f.path << '\t' << f.count << '\n';
+        break;
+    case Output::Tsv:
+        for (const FolderInfo &f : folders)
+            out << f.path << '\t' << f.count << '\t' << (f.enabled ? "enabled" : "disabled") << '\n';
+        break;
+    default:
+        for (const FolderInfo &f : folders)
+            out << f.path << '\n';
+        break;
+    }
+    return folders.isEmpty() ? kExitNoMatches : kExitMatches;
+}
+
 // --- The predicates -----------------------------------------------------------
 
 // A predicate key or an is: value, with the one-line description the completion
@@ -1088,6 +1122,8 @@ int runHeadless(const Options &opts, QTextStream &out, QTextStream &err)
     const int opened = openLibrary(db, opts, err);
     if (opened != kExitMatches)
         return opened;
+    if (opts.command == Command::Folders)
+        return runFolders(opts, db, out);
     QStringList scope;
     const int scoped = resolveFolders(opts, db, err, scope);
     if (scoped != kExitMatches)

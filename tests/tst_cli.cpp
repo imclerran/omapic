@@ -59,6 +59,7 @@ private slots:
     void listCommandJson();
     void listCommandsFolderScope();
     void predicatesCommand();
+    void foldersCommand();
     void libraryChoice();
     void libraryOpenFailures();
     void completionCommand();
@@ -789,6 +790,40 @@ void TestCli::predicatesCommand()
     QVERIFY(cli::isHeadless(cli::Command::Predicates));
     QCOMPARE(runRaw({QStringLiteral("predicates"), QStringLiteral("--help")}, &out), cli::kExitMatches);
     QVERIFY(out.contains(QStringLiteral("Usage: omapic predicates")));
+}
+
+void TestCli::foldersCommand()
+{
+    seedLibrary();
+    const QString on = path(QStringLiteral("on")), off = path(QStringLiteral("off")), one = path(QStringLiteral("on e"));
+    QString out;
+    // Every root, enabled or not, ordered by path ("off" < "on" < "on e").
+    QCOMPARE(run({QStringLiteral("folders")}, &out), cli::kExitMatches);
+    QCOMPARE(out, off + '\n' + on + '\n' + one + '\n');
+    // Counts are every photo row under the folder: on has a, b, sub/c, d and the
+    // missing gone.jpg; "on e" is registered but empty.
+    QCOMPARE(run({QStringLiteral("folders"), QStringLiteral("--counts")}, &out), cli::kExitMatches);
+    QCOMPARE(out, off + QStringLiteral("\t1\n") + on + QStringLiteral("\t5\n") + one + QStringLiteral("\t0\n"));
+    QCOMPARE(run({QStringLiteral("folders"), QStringLiteral("--tsv")}, &out), cli::kExitMatches);
+    QCOMPARE(out, off + QStringLiteral("\t1\tdisabled\n") + on + QStringLiteral("\t5\tenabled\n") + one + QStringLiteral("\t0\tenabled\n"));
+    QCOMPARE(run({QStringLiteral("folders"), QStringLiteral("--json")}, &out), cli::kExitMatches);
+    const QJsonArray arr = QJsonDocument::fromJson(out.toUtf8()).array();
+    QCOMPARE(arr.size(), 3);
+    QCOMPARE(arr.first().toObject(), (QJsonObject{{QStringLiteral("path"), off}, {QStringLiteral("count"), 1}, {QStringLiteral("enabled"), false}}));
+    QCOMPARE(run({QStringLiteral("folders"), QStringLiteral("--jsonl")}, &out), cli::kExitMatches);
+    QCOMPARE(out.split('\n', Qt::SkipEmptyParts).size(), 3);
+    // A library with no folders: nothing listed, exit 1.
+    {
+        Database db;
+        QVERIFY(db.open(path(QStringLiteral("empty.db")), QStringLiteral("empty")));
+        db = Database();
+        QSqlDatabase::removeDatabase(QStringLiteral("empty"));
+    }
+    QCOMPARE(runRaw({QStringLiteral("folders"), QStringLiteral("--library=") + path(QStringLiteral("empty.db"))}, &out), cli::kExitNoMatches);
+    QVERIFY(out.isEmpty());
+    // --help names the subcommand.
+    QCOMPARE(runRaw({QStringLiteral("folders"), QStringLiteral("--help")}, &out), cli::kExitMatches);
+    QVERIFY(out.startsWith(QStringLiteral("Usage: omapic folders")));
 }
 
 void TestCli::libraryChoice()
