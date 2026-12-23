@@ -44,6 +44,8 @@ const CommandName kCommands[] = {
     {"slideshow", Command::Slideshow},
     {"completion", Command::Completion},
     {"folders", Command::Folders},
+    {"tag", Command::Tag},
+    {"untag", Command::Untag},
 };
 
 // Which commands an option belongs to.
@@ -54,10 +56,13 @@ enum Scope : unsigned {
     Slideshow_ = 1u << int(Command::Slideshow),
     Predicates_ = 1u << int(Command::Predicates),
     Folders_ = 1u << int(Command::Folders),
+    Tag_ = 1u << int(Command::Tag),
+    Untag_ = 1u << int(Command::Untag),
+    Write = Tag_ | Untag_, // the commands that change the library
     WithQuery = Query_ | View_ | Slideshow_,
     Gui = View_ | Slideshow_,
     Names = (1u << int(Command::Tags)) | (1u << int(Command::Albums)) | (1u << int(Command::Categories)),
-    WithLibrary = WithQuery | Names | Folders_, // every command that reads the library
+    WithLibrary = WithQuery | Names | Folders_ | Write, // every command that opens the library
 };
 
 struct OptionSpec {
@@ -78,14 +83,17 @@ const OptionSpec kOptions[] = {
     {"tsv", 0, false, Names | Predicates_ | Folders_, "", "Tab-separated: name, photos, then a tag's category or an album's kind (predicates: name, description; folders: enabled or disabled)."},
     {"json", 0, false, Query_ | Names | Folders_, "", "Print an indented JSON array of objects."},
     {"jsonl", 0, false, Query_ | Names | Folders_, "", "Print one compact JSON object per line."},
-    {"0", '0', false, Query_, "", "Separate paths with NUL instead of newline (for xargs -0)."},
+    {"0", '0', false, Query_ | Write, "", "NUL-separated paths instead of one per line (query: the output, for xargs -0; tag, untag: the paths read from -)."},
     {"explain", 0, false, Query_, "", "Print how the query was read instead of matches (exit 0 when it parses)."},
-    {"strict", 0, false, WithQuery, "", "Refuse a reading that depends on your tag names or a broken smart album."},
+    {"strict", 0, false, WithQuery | Write, "", "Refuse a reading that depends on your tag names or a broken smart album."},
     {"sort", 0, true, WithQuery, "name|date|tags", "Order, as the gallery sorts: name (default), date, tags."},
     {"reverse", 0, false, WithQuery, "", "Reverse the order."},
     {"all-copies", 0, false, WithQuery | Names, "", "Keep duplicate copies of the same content."},
-    {"include-disabled", 0, false, WithQuery | Names, "", "Include photos under disabled folders (no further effect with --folder)."},
-    {"folder", 0, true, WithQuery | Names, "path", "Only photos under this library folder (a root, or a directory under one); repeatable, searched even when disabled."},
+    {"include-disabled", 0, false, WithQuery | Names | Write, "", "Include photos under disabled folders (no further effect with --folder)."},
+    {"folder", 0, true, WithQuery | Names | Write, "path", "Only photos under this library folder (a root, or a directory under one); repeatable, searched even when disabled."},
+    {"paths", 0, true, Write, "path", "The photos: this path and every bare word after it (- reads paths from stdin, one per line)."},
+    {"query", 0, true, Write, "query", "The photos: those matching this OQL query, as `omapic query` would list them."},
+    {"dry-run", 0, false, Write, "", "List the photos that would change and write nothing."},
     {"fullscreen", 0, false, Gui, "", "Open full screen."},
     {"interval", 0, true, Slideshow_, "S", "Seconds per photo (default 4)."},
     {"shuffle", 0, false, Slideshow_, "", "Shuffle the photos."},
@@ -777,7 +785,8 @@ bool isSubcommand(const QString &arg)
 bool isHeadless(Command c)
 {
     return c == Command::Query || c == Command::Tags || c == Command::Albums || c == Command::Categories
-        || c == Command::Predicates || c == Command::Completion || c == Command::Folders;
+        || c == Command::Predicates || c == Command::Completion || c == Command::Folders
+        || c == Command::Tag || c == Command::Untag;
 }
 
 Command commandFor(const QString &arg)
@@ -802,13 +811,27 @@ Options parse(const QStringList &args)
     // is a usage error rather than silently part of the query. Short options
     // (-0, -h) count only before the query, because `-0` is valid OQL (NOT the
     // tag "0") and `-people` starts a query. After `--` everything is query text.
+    // For tag and untag there is no query text: a bare word is a tag until
+    // --paths, and a photo path from then on (`-` meaning stdin), so short
+    // options count anywhere on the line.
+    const bool write = o.command == Command::Tag || o.command == Command::Untag;
     QStringList queryParts;
+    const auto word = [&](const QString &a) {
+        if (!write)
+            queryParts.append(a);
+        else if (!o.pathsGiven)
+            o.tags.append(a);
+        else if (a == QStringLiteral("-"))
+            o.readStdin = true;
+        else
+            o.paths.append(a);
+    };
     bool literal = false;
     int shapes = 0; // output shapes given (--count, --json, --jsonl, -0, --counts)
     for (int i = 1; i < args.size(); ++i) {
         const QString a = args.at(i);
         if (literal) {
-            queryParts.append(a);
+            word(a);
             continue;
         }
         if (a == QStringLiteral("--")) {
@@ -816,7 +839,7 @@ Options parse(const QStringList &args)
             continue;
         }
         const bool isLong = a.startsWith(QStringLiteral("--")) && a.size() > 2;
-        const bool isShort = !isLong && queryParts.isEmpty() && a.startsWith(QLatin1Char('-')) && a.size() == 2;
+        const bool isShort = !isLong && (write || queryParts.isEmpty()) && a.startsWith(QLatin1Char('-')) && a.size() == 2;
         QString name, value;
         bool hasValue = false;
         if (isLong) {
@@ -836,7 +859,7 @@ Options parse(const QStringList &args)
                 o.error = QStringLiteral("Unknown option %1 (put -- before the query if it is query text)").arg(a);
                 return o;
             }
-            queryParts.append(a);
+            word(a);
             continue;
         }
         if (spec->takesValue && !hasValue) {
@@ -875,8 +898,23 @@ Options parse(const QStringList &args)
             o.output = Output::Jsonl;
             ++shapes;
         } else if (n == QLatin1String("0")) {
-            o.output = Output::Nul;
-            ++shapes;
+            if (write) {
+                o.nulInput = true;
+            } else {
+                o.output = Output::Nul;
+                ++shapes;
+            }
+        } else if (n == QLatin1String("paths")) {
+            o.pathsGiven = true;
+            word(value);
+        } else if (n == QLatin1String("query")) {
+            if (value.trimmed().isEmpty()) {
+                o.error = QStringLiteral("--query needs a query");
+                return o;
+            }
+            o.query = value;
+        } else if (n == QLatin1String("dry-run")) {
+            o.dryRun = true;
         } else if (n == QLatin1String("explain")) {
             o.explain = true;
         } else if (n == QLatin1String("strict")) {
@@ -923,6 +961,33 @@ Options parse(const QStringList &args)
     }
     if (o.help)
         return o;
+
+    if (write) {
+        const QString name = commandName(o.command);
+        if (o.tags.isEmpty()) {
+            o.error = QStringLiteral("%1 needs at least one tag name").arg(name);
+            return o;
+        }
+        for (const QString &t : o.tags) {
+            if (t.simplified().isEmpty()) {
+                o.error = QStringLiteral("a tag name must not be blank");
+                return o;
+            }
+        }
+        if (o.pathsGiven && !o.query.isEmpty())
+            o.error = QStringLiteral("%1 takes --paths or --query, not both").arg(name);
+        else if (!o.pathsGiven && o.query.isEmpty())
+            o.error = QStringLiteral("%1 needs --paths <path>... or --query <query>").arg(name);
+        else if (o.nulInput && !o.readStdin)
+            o.error = QStringLiteral("-0 needs --paths -");
+        else if (o.query.isEmpty() && !o.folders.isEmpty())
+            o.error = QStringLiteral("--folder needs --query");
+        else if (o.query.isEmpty() && o.includeDisabled)
+            o.error = QStringLiteral("--include-disabled needs --query");
+        else if (o.query.isEmpty() && o.strict)
+            o.error = QStringLiteral("--strict needs --query");
+        return o;
+    }
 
     // Only one output shape makes sense at a time.
     if (shapes > 1) {
@@ -974,6 +1039,7 @@ QString usage(Command command)
               "       omapic tags | albums | categories    list names, one per line\n"
               "       omapic predicates [is]               list the query predicates (is: values)\n"
               "       omapic folders                       list the library's root folders\n"
+              "       omapic tag | untag <tag>... --paths <path>...  apply or remove tags (or --query)\n"
               "       omapic view [options] '<query>'      open the matches in the viewer\n"
               "       omapic slideshow [options] '<query>' play the matches as a slideshow\n"
               "       omapic completion zsh|bash|fish      print a shell completion script\n"
@@ -996,6 +1062,8 @@ QString usage(Command command)
         ts << " [options]";
     if (takesQuery(command))
         ts << " '<query>'";
+    else if (command == Command::Tag || command == Command::Untag)
+        ts << " <tag>... --paths <path>...|- | --query '<query>'";
     else if (command == Command::Completion)
         ts << " zsh|bash|fish";
     else if (command == Command::Predicates)
@@ -1025,6 +1093,15 @@ QString usage(Command command)
         ts << "List the library's root folders, one path per line, enabled or not. Counts\n"
               "(--counts, --tsv, --json, --jsonl) are every photo under the folder, as\n"
               "Settings > Library shows them.\n";
+        break;
+    case Command::Tag:
+    case Command::Untag:
+        ts << (command == Command::Tag ? "Apply every tag named to every selected photo, exactly as the gallery would:\n"
+                                       : "Remove every tag named from every selected photo, exactly as the gallery would:\n")
+           << "every copy of the same content, tag rules included. The bare words before\n"
+              "--paths are the tags; the photos are the words after it (- reads paths from\n"
+              "stdin), or the matches of --query. Nothing is written unless every path and\n"
+              "tag name is valid. The gallery shows the change after its next rescan or restart.\n";
         break;
     case Command::View: ts << "Open the matching photos in the viewer.\n"; break;
     case Command::Slideshow:

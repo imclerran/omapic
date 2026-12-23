@@ -42,6 +42,7 @@ private slots:
     void dispatchRecognisesSubcommandsOnly();
     void optionsAnywhereBeforeDoubleDash();
     void parseValidatesOptions();
+    void parseWriteCommands();
     void helpAndUsage();
 
     void queryListsMatchesInGalleryOrder();
@@ -217,6 +218,10 @@ void TestCli::dispatchRecognisesSubcommandsOnly()
     QVERIFY(cli::isHeadless(cli::Command::Tags));
     QVERIFY(!cli::isHeadless(cli::Command::View));
     QVERIFY(!cli::isHeadless(cli::Command::None));
+    QCOMPARE(cli::parse({QStringLiteral("tag")}).command, cli::Command::Tag);
+    QCOMPARE(cli::parse({QStringLiteral("untag")}).command, cli::Command::Untag);
+    QVERIFY(cli::isHeadless(cli::Command::Tag));
+    QVERIFY(cli::isHeadless(cli::Command::Untag));
 }
 
 void TestCli::optionsAnywhereBeforeDoubleDash()
@@ -344,6 +349,83 @@ void TestCli::helpAndUsage()
     QVERIFY(cli::usage().contains(QStringLiteral("omapic -- query")));
     QVERIFY(cli::usage().contains(QStringLiteral("omapic folders")));
     QVERIFY(cli::usage(cli::Command::Query).contains(QStringLiteral("--folder <path>")));
+    QCOMPARE(runRaw({QStringLiteral("tag"), QStringLiteral("--help")}, &out), cli::kExitMatches);
+    QVERIFY(out.contains(QStringLiteral("Usage: omapic tag [options] <tag>... --paths <path>...|- | --query '<query>'")));
+    QVERIFY(out.contains(QStringLiteral("--paths <path>")));
+    QVERIFY(out.contains(QStringLiteral("--dry-run")));
+    QVERIFY(out.contains(QStringLiteral("next rescan or restart")));
+    QVERIFY(!out.contains(QStringLiteral("--all-copies")));
+    QCOMPARE(runRaw({QStringLiteral("untag"), QStringLiteral("--help")}, &out), cli::kExitMatches);
+    QVERIFY(out.contains(QStringLiteral("Usage: omapic untag [options] <tag>... --paths")));
+    QVERIFY(cli::usage().contains(QStringLiteral("omapic tag")));
+}
+
+void TestCli::parseWriteCommands()
+{
+    using cli::parse;
+    cli::Options o = parse({QStringLiteral("tag"), QStringLiteral("vacation"), QStringLiteral("--paths"),
+                            QStringLiteral("a.jpg"), QStringLiteral("b.jpg")});
+    QCOMPARE(o.command, cli::Command::Tag);
+    QVERIFY2(o.error.isEmpty(), qPrintable(o.error));
+    QCOMPARE(o.tags, QStringList({QStringLiteral("vacation")}));
+    QCOMPARE(o.paths, QStringList({QStringLiteral("a.jpg"), QStringLiteral("b.jpg")}));
+    QVERIFY(o.pathsGiven && !o.readStdin);
+    // Several tags, one with a leading dash; --paths= form; options after --paths.
+    o = parse({QStringLiteral("untag"), QStringLiteral("-draft"), QStringLiteral("summer trip"), QStringLiteral("--paths=x.jpg"),
+               QStringLiteral("y.jpg"), QStringLiteral("--dry-run")});
+    QCOMPARE(o.command, cli::Command::Untag);
+    QVERIFY2(o.error.isEmpty(), qPrintable(o.error));
+    QCOMPARE(o.tags, QStringList({QStringLiteral("-draft"), QStringLiteral("summer trip")}));
+    QCOMPARE(o.paths, QStringList({QStringLiteral("x.jpg"), QStringLiteral("y.jpg")}));
+    QVERIFY(o.dryRun);
+    // Options before the tags, and between tags and --paths.
+    o = parse({QStringLiteral("tag"), QStringLiteral("--library=l.db"), QStringLiteral("v"), QStringLiteral("-0"),
+               QStringLiteral("--paths"), QStringLiteral("-")});
+    QVERIFY2(o.error.isEmpty(), qPrintable(o.error));
+    QCOMPARE(o.library, QStringLiteral("l.db"));
+    QVERIFY(o.readStdin && o.nulInput && o.paths.isEmpty());
+    // stdin beside arguments.
+    o = parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("-")});
+    QVERIFY(o.error.isEmpty() && o.readStdin && o.paths == QStringList{QStringLiteral("a.jpg")});
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("-0"), QStringLiteral("--paths"), QStringLiteral("a.jpg")}).error,
+             QStringLiteral("-0 needs --paths -"));
+    // After --, every word is literal and joins the current side.
+    o = parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("--"),
+               QStringLiteral("-t.jpg"), QStringLiteral("--dry-run")});
+    QVERIFY2(o.error.isEmpty(), qPrintable(o.error));
+    QCOMPARE(o.paths, QStringList({QStringLiteral("a.jpg"), QStringLiteral("-t.jpg"), QStringLiteral("--dry-run")}));
+    QVERIFY(!o.dryRun);
+    // --query with the query scope flags.
+    o = parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("w"), QStringLiteral("--query"), QStringLiteral("beach sunset"),
+               QStringLiteral("--folder"), QStringLiteral("/x"), QStringLiteral("--include-disabled"), QStringLiteral("--strict"),
+               QStringLiteral("--dry-run")});
+    QVERIFY2(o.error.isEmpty(), qPrintable(o.error));
+    QCOMPARE(o.tags, QStringList({QStringLiteral("v"), QStringLiteral("w")}));
+    QCOMPARE(o.query, QStringLiteral("beach sunset"));
+    QCOMPARE(o.folders, QStringList({QStringLiteral("/x")}));
+    QVERIFY(o.includeDisabled && o.strict && o.dryRun && !o.pathsGiven);
+    // Usage errors.
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("--paths"), QStringLiteral("a.jpg")}).error, QStringLiteral("tag needs at least one tag name"));
+    QCOMPARE(parse({QStringLiteral("untag"), QStringLiteral("--query"), QStringLiteral("x")}).error, QStringLiteral("untag needs at least one tag name"));
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral(" "), QStringLiteral("--paths"), QStringLiteral("a.jpg")}).error, QStringLiteral("a tag name must not be blank"));
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v")}).error, QStringLiteral("tag needs --paths <path>... or --query <query>"));
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("a.jpg")}).error,          // a forgotten --paths fails safe
+             QStringLiteral("tag needs --paths <path>... or --query <query>"));
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("--query"), QStringLiteral("x")}).error,
+             QStringLiteral("tag takes --paths or --query, not both"));
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths")}).error, QStringLiteral("Option --paths needs a value"));
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("--folder"), QStringLiteral("/x")}).error,
+             QStringLiteral("--folder needs --query"));
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("--strict")}).error,
+             QStringLiteral("--strict needs --query"));
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--query"), QStringLiteral("")}).error, QStringLiteral("--query needs a query"));
+    QVERIFY(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("--all-copies")}).error
+                .startsWith(QStringLiteral("Unknown option")));
+    QVERIFY(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("--count")}).error
+                .startsWith(QStringLiteral("Unknown option")));
+    // Other commands do not take the write options.
+    QVERIFY(parse({QStringLiteral("query"), QStringLiteral("--dry-run"), QStringLiteral("x")}).error.startsWith(QStringLiteral("Unknown option")));
+    QVERIFY(parse({QStringLiteral("tags"), QStringLiteral("--paths"), QStringLiteral("x")}).error.startsWith(QStringLiteral("Unknown option")));
 }
 
 void TestCli::queryListsMatchesInGalleryOrder()
