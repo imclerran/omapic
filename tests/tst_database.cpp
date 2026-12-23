@@ -74,6 +74,7 @@ private slots:
     void sidecarDirtyQueueEnqueueDequeue();
     void sidecarTagsForPhotoClassifies();
     void activePhotoIdsExcludeDisabledFolders();
+    void loadPhotosFolderScopeReplacesActiveClause();
     void retentionPrunesOrphansOlderThanCutoff();
     void nameInputStripsPipe();
     void nameInputReplacesQuotesAndCollapsesWhitespace();
@@ -852,6 +853,38 @@ void TestDatabase::activePhotoIdsExcludeDisabledFolders()
     m_db->setFolderEnabled(disabledFolder, true);
     QVERIFY(m_db->isPhotoActive(hidden));
     QVERIFY(m_db->activePhotoIds().contains(hidden));
+}
+
+void TestDatabase::loadPhotosFolderScopeReplacesActiveClause()
+{
+    const int on = m_db->insertFolder(QStringLiteral("/lib/on"));
+    const int off = m_db->insertFolder(QStringLiteral("/lib/off"));
+    m_db->insertFolder(QStringLiteral("/lib/one")); // shares the prefix "on" with /lib/on
+    QVERIFY(on > 0 && off > 0);
+    m_db->setFolderEnabled(off, false);
+    const int a = m_db->insertPhoto(QStringLiteral("/lib/on/a.jpg"), QStringLiteral("h1"));
+    const int c = m_db->insertPhoto(QStringLiteral("/lib/on/sub/c.jpg"), QStringLiteral("h1")); // copy of a
+    const int e = m_db->insertPhoto(QStringLiteral("/lib/off/e.jpg"), QStringLiteral("h2"));
+    const int x = m_db->insertPhoto(QStringLiteral("/lib/one/x.jpg"), QStringLiteral("h3"));
+
+    auto ids = [](const QVector<Photo> &ps) { QSet<int> s; for (const Photo &p : ps) s.insert(p.id); return s; };
+    auto dup = [](const QVector<Photo> &ps, int id) { for (const Photo &p : ps) if (p.id == id) return p.isDuplicate; return false; };
+
+    // Unscoped: active only, c is a duplicate of a.
+    const QVector<Photo> all = m_db->loadPhotos();
+    QCOMPARE(ids(all), (QSet<int>{a, c, x}));
+    QVERIFY(dup(all, c));
+
+    // Scoped to the disabled root: its photo is loaded regardless of activeOnly.
+    QCOMPARE(ids(m_db->loadPhotos(true, {QStringLiteral("/lib/off")})), (QSet<int>{e}));
+    // Scoped to /lib/on: /lib/one/x.jpg is not under it.
+    QCOMPARE(ids(m_db->loadPhotos(true, {QStringLiteral("/lib/on")})), (QSet<int>{a, c}));
+    // Scoped to the subfolder: c is the only copy in scope, so it is not a duplicate.
+    const QVector<Photo> sub = m_db->loadPhotos(true, {QStringLiteral("/lib/on/sub")});
+    QCOMPARE(ids(sub), (QSet<int>{c}));
+    QVERIFY(!dup(sub, c));
+    // Two folders union.
+    QCOMPARE(ids(m_db->loadPhotos(true, {QStringLiteral("/lib/on/sub"), QStringLiteral("/lib/off")})), (QSet<int>{c, e}));
 }
 
 // --- Folders / active set ---------------------------------------------------
