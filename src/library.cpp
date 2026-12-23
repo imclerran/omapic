@@ -1234,8 +1234,7 @@ void Library::removeTag(int photoId, int tagId)
 {
     if (photoId < 0 || tagId < 0 || m_db.isAutoTag(tagId))
         return; // automatic tags follow the file and can't be removed
-    m_db.unlinkTagFromContent(photoId, tagId); // every copy of this content
-    m_db.forgetContentTag(m_db.photoHash(photoId), tagId);
+    m_db.removeTagFromPhoto(photoId, tagId); // every copy of this content
     m_db.enqueueSidecarDirty({photoId});
     applyTags(photoId);
     refreshTags();
@@ -1274,10 +1273,7 @@ void Library::addTagToPhotos(const QVariantList &photoIds, const QString &name)
         return;
     m_db.beginTransaction();
     for (int pid : ids) {
-        const QString hash = m_db.photoHash(pid);
-        m_db.linkTagToContent(pid, tagId); // every copy of this content
-        m_db.rememberContentTag(hash, tagId);
-        m_db.applyImplications(hash, tagId); // and any tags this one implies
+        m_db.applyTagToPhoto(pid, tagId); // every copy of this content, archived, implied
         applyTags(pid); // in-place model update; detail refreshes once via refreshTags
     }
     m_db.commitTransaction();
@@ -1310,8 +1306,7 @@ void Library::removeTagFromPhotos(const QVariantList &photoIds, int tagId)
 
     m_db.beginTransaction();
     for (int pid : ids) {
-        m_db.unlinkTagFromContent(pid, tagId); // every copy of this content
-        m_db.forgetContentTag(m_db.photoHash(pid), tagId);
+        m_db.removeTagFromPhoto(pid, tagId); // every copy of this content
         applyTags(pid);
     }
     m_db.commitTransaction();

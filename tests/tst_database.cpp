@@ -33,6 +33,8 @@ private slots:
     void renameTag();
     void linkAndUnlinkPhotoTag();
     void deleteTagCascadesLinks();
+    void applyTagToPhotoLinksEveryCopyArchivesAndImplies();
+    void removeTagFromPhotoUnlinksCopiesAndKeepsSharedArchive();
 
     // Albums (reserved tag category)
     void favoritesAlbumExistsAndSortsFirst();
@@ -234,6 +236,61 @@ void TestDatabase::deleteTagCascadesLinks()
     m_db->deleteTag(tag);
     QCOMPARE(m_db->tagIdByName(QStringLiteral("temp")), -1);
     QVERIFY(!m_db->photoTagIds(photo).contains(tag)); // photo_tags row cascaded away
+}
+
+void TestDatabase::applyTagToPhotoLinksEveryCopyArchivesAndImplies()
+{
+    const int a = m_db->insertPhoto(QStringLiteral("/p/a.jpg"), QStringLiteral("h1"));
+    const int b = m_db->insertPhoto(QStringLiteral("/p/b.jpg"), QStringLiteral("h1")); // same content
+    const int other = m_db->insertPhoto(QStringLiteral("/p/c.jpg"), QStringLiteral("h2"));
+    const int beach = m_db->ensureTag(QStringLiteral("beach"));
+    const int coast = m_db->ensureTag(QStringLiteral("coast"));
+    m_db->addImplication(beach, coast);
+
+    m_db->applyTagToPhoto(a, beach);
+
+    QVERIFY(m_db->photoTagIds(a).contains(beach));
+    QVERIFY(m_db->photoTagIds(b).contains(beach));   // every copy
+    QVERIFY(m_db->photoTagIds(a).contains(coast));   // implied
+    QVERIFY(m_db->photoTagIds(b).contains(coast));
+    QVERIFY(!m_db->photoTagIds(other).contains(beach));
+    // Archived against the content hash: a fresh row of the same content gets it back.
+    const int again = m_db->insertPhoto(QStringLiteral("/p/d.jpg"), QStringLiteral("h1"));
+    m_db->applyContentTags(again, QStringLiteral("h1"));
+    QVERIFY(m_db->photoTagIds(again).contains(beach));
+    QVERIFY(m_db->photoTagIds(again).contains(coast));
+    // Negative ids are ignored.
+    m_db->applyTagToPhoto(-1, beach);
+    m_db->applyTagToPhoto(a, -1);
+}
+
+void TestDatabase::removeTagFromPhotoUnlinksCopiesAndKeepsSharedArchive()
+{
+    const int a = m_db->insertPhoto(QStringLiteral("/p/a.jpg"), QStringLiteral("h1"));
+    const int b = m_db->insertPhoto(QStringLiteral("/p/b.jpg"), QStringLiteral("h1"));
+    const int beach = m_db->ensureTag(QStringLiteral("beach"));
+    m_db->applyTagToPhoto(a, beach);
+
+    m_db->removeTagFromPhoto(a, beach);
+
+    QVERIFY(!m_db->photoTagIds(a).contains(beach));
+    QVERIFY(!m_db->photoTagIds(b).contains(beach)); // every copy
+    // Archive dropped: a new copy of the content does not get the tag back.
+    const int again = m_db->insertPhoto(QStringLiteral("/p/c.jpg"), QStringLiteral("h1"));
+    m_db->applyContentTags(again, QStringLiteral("h1"));
+    QVERIFY(!m_db->photoTagIds(again).contains(beach));
+
+    // The archive survives while a live copy still carries the tag: link one
+    // row directly (as an older library may hold), forget via the other.
+    const int x = m_db->insertPhoto(QStringLiteral("/q/x.jpg"), QStringLiteral("h3"));
+    const int y = m_db->insertPhoto(QStringLiteral("/q/y.jpg"), QStringLiteral("h3"));
+    m_db->applyTagToPhoto(x, beach);
+    m_db->unlinkPhotoTag(x, beach);               // x alone loses it; y still has it
+    m_db->forgetContentTag(QStringLiteral("h3"), beach);
+    const int z = m_db->insertPhoto(QStringLiteral("/q/z.jpg"), QStringLiteral("h3"));
+    m_db->applyContentTags(z, QStringLiteral("h3"));
+    QVERIFY(m_db->photoTagIds(z).contains(beach)); // y kept the archive alive
+    Q_UNUSED(y);
 }
 
 // --- Albums -----------------------------------------------------------------

@@ -2337,6 +2337,24 @@ void Database::unlinkTagFromContent(int photoId, int tagId)
     q.exec();
 }
 
+void Database::applyTagToPhoto(int photoId, int tagId)
+{
+    if (photoId < 0 || tagId < 0)
+        return;
+    const QString hash = photoHash(photoId);
+    linkTagToContent(photoId, tagId); // every copy of this content
+    rememberContentTag(hash, tagId);
+    applyImplications(hash, tagId);   // and any tags this one implies
+}
+
+void Database::removeTagFromPhoto(int photoId, int tagId)
+{
+    if (photoId < 0 || tagId < 0)
+        return;
+    unlinkTagFromContent(photoId, tagId); // every copy of this content
+    forgetContentTag(photoHash(photoId), tagId);
+}
+
 void Database::deleteTag(int tagId)
 {
     // Reserved (system) tags are permanent: deleting the Favorites tag would leave
@@ -2706,9 +2724,7 @@ TagApplyRecord Database::applyTagRecorded(int photoId, int tagId)
     const QSet<QPair<int, int>> linksBefore = contentPhotoLinks(m_db, photoId, rec.hash);
     const QSet<int> archiveBefore = contentArchiveTags(m_db, rec.hash);
 
-    linkTagToContent(photoId, tagId);
-    rememberContentTag(rec.hash, tagId);
-    applyImplications(rec.hash, tagId);
+    applyTagToPhoto(photoId, tagId);
 
     QList<QPair<int, int>> added = (contentPhotoLinks(m_db, photoId, rec.hash) - linksBefore).values();
     std::sort(added.begin(), added.end()); // deterministic order (sets are unordered)

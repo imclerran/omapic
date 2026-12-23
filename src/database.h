@@ -109,6 +109,14 @@ public:
     // copy. Falls back to the single row when the hash isn't computed yet.
     void linkTagToContent(int photoId, int tagId);
     void unlinkTagFromContent(int photoId, int tagId);
+    // The gallery's tag application / removal for one photo, as one call, so
+    // Library, LibraryWorker and the command line run identical code: apply
+    // links every live copy of the content, archives the tag against the hash
+    // and materialises its implications; remove unlinks every copy and drops
+    // the archive row once no live copy carries the tag. Neither opens a
+    // transaction; callers wrap many in one.
+    void applyTagToPhoto(int photoId, int tagId);
+    void removeTagFromPhoto(int photoId, int tagId);
     void deleteTag(int tagId); // delete a tag and all its photo links
 
     // Apply `tagId` to a photo exactly as the gallery does (link every live copy
