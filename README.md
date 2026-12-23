@@ -129,13 +129,15 @@ omapic query --jsonl 'is:fav'                      # the same, one object per li
 omapic query -0 'cat:Place' | xargs -0 cp -t ~/places/
 omapic query --explain 'dark forest'               # how the query was read (exit 0 if it parses)
 omapic query --strict 'dark forest'                # error out instead of guessing at names
-omapic tags | albums | categories                  # names, one per line (for completion)
+omapic tags | albums | categories | folders        # names, one per line (for completion)
 omapic predicates is                               # the is: values (for completion)
 omapic tags --counts                               # name, tab, number of photos
 omapic albums --json                               # name, smart, count, query
 omapic view 'is:fav'                               # open the matches in the viewer
 omapic slideshow --interval 3 --shuffle 'beach'    # play them as a slideshow
 omapic tags --library ~/backup/library.db          # read another library
+omapic query --folder ~/Pictures/Trips beach       # only under that library folder (repeat --folder for several)
+omapic folders --counts                            # the library's root folders, enabled or not
 omapic completion zsh                              # a completion script (see below)
 ```
 
@@ -146,10 +148,13 @@ with the same fields; `takenAt` is UTC with a `Z` suffix
 a tab and its number of photos, or with `--json` / `--jsonl` objects: tags
 `{name, category, count, aliases}` (category null when it has none), albums
 `{name, smart, count, query}` (the canonical query text of a smart album, else
-null), categories `{name, count}`; `--tsv` is the tab-separated form the
-completion scripts read (name, count, then a tag's category or an album's
-kind). Counts use the same scope as `query`'s defaults, and these commands
-take `--include-disabled` and `--all-copies` to widen it.
+null), categories `{name, count}`, folders `{path, count, enabled}`; `--tsv`
+is the tab-separated form the completion scripts read (name, count, then a
+tag's category, an album's kind, or `enabled` / `disabled` for a folder).
+Counts use the same scope as `query`'s defaults, and these commands take
+`--include-disabled` and `--all-copies` to widen it. `folders` lists every
+root folder, enabled or not, and its count is every photo under it, the
+number Settings › Library shows.
 
 Every subcommand reads the gallery's own library
 (`~/.local/share/omapic/library.db`, or wherever `$XDG_DATA_HOME` points)
@@ -167,11 +172,20 @@ for 4 seconds, in order, with cuts between them, unless a flag says otherwise:
 `--interval S`, `--shuffle`, `--shuffle-folders`, `--crossfade`,
 `--start-random` and `--loop-videos`; `--fullscreen` opens `view` full screen.
 
+`--folder <path>` restricts any of these, and the name lists, to photos under
+one library folder: a root from Settings › Library, or any directory under
+one. Repeat it for several folders. A folder named this way is searched even
+when it is disabled in the gallery, so `--folder` is the targeted form of
+`--include-disabled`, which has no further effect beside it. Duplicate copies
+collapse within the chosen folders, so a photo whose other copy lies elsewhere
+is still listed once. A path that is not under any library folder is an error
+with suggestions.
+
 The command line depends only on its arguments, its environment variables and
 the library. It never reads the gallery's saved settings, so a command behaves
 the same whatever was last clicked in the app; the one piece of library state
 it honours is which folders are enabled, because that is part of the library
-itself.
+itself (and `--folder` names its folders explicitly instead).
 
 Long options go anywhere before `--`, before or after the query
 (`omapic query beach --count`); an unknown `--option` is an error wherever it
@@ -204,11 +218,12 @@ the app once to upgrade it.
 
 `omapic completion zsh|bash|fish` prints a completion script for the shell.
 It completes the subcommands, each one's options (and the values of `--sort`),
-and query words: tag names by default, album names after `album:`, category
-names after `cat:`, and the `is:` values — all fetched from omapic as you type
-(`omapic tags --tsv`, `omapic predicates is --tsv`, …), so `OMAPIC_LIBRARY` and
-a `--library` already on the line are honoured and the vocabulary never goes
-stale. zsh and fish show each tag's category and photo count next to it. Names
+library folders after `--folder` (the roots, then any directory), and query
+words: tag names by default, album names after `album:`, category names after
+`cat:`, and the `is:` values — all fetched from omapic as you type
+(`omapic tags --tsv`, `omapic folders --tsv`, `omapic predicates is --tsv`, …),
+so `OMAPIC_LIBRARY` and a `--library` or `--folder` already on the line are
+honoured and the vocabulary never goes stale. zsh and fish show each tag's category and photo count next to it. Names
 with spaces or shell characters are inserted quoted.
 
 The AUR package installs the scripts system-wide, so there is nothing to do

@@ -53,7 +53,12 @@ public:
 
     // Photos in the active (shown) set — or, with activeOnly false, every photo
     // including those under disabled folders (the CLI's --include-disabled).
-    QVector<Photo> loadPhotos(bool activeOnly = true);
+    // A non-empty folderScope restricts to photos at or under any of those
+    // directories *in place of* the active-folder rule (activeOnly is then
+    // ignored), so a folder named explicitly is read whether or not its root is
+    // enabled, and duplicates are judged among the photos in scope (the CLI's
+    // --folder).
+    QVector<Photo> loadPhotos(bool activeOnly = true, const QStringList &folderScope = {});
     QVector<TagInfo> loadTags();         // tags with >=1 active-folder photo, total count (tag manager)
     // Tags applying to >=1 active photo, with active counts. When folderScope is
     // non-empty, restricts to photos at or under that directory (the folder-view

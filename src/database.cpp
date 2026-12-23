@@ -1459,7 +1459,7 @@ void Database::finishTagInfo(TagInfo &info) const
     info.colorSlot = -1;
 }
 
-QVector<Photo> Database::loadPhotos(bool activeOnly)
+QVector<Photo> Database::loadPhotos(bool activeOnly, const QStringList &folderScope)
 {
     QHash<int, int> indexOf;
     QVector<Photo> photos;
@@ -1474,13 +1474,29 @@ QVector<Photo> Database::loadPhotos(bool activeOnly)
     // duplicates, so nothing hides before background hashing catches up. Because
     // only active photos are loaded, disabling the folder holding the kept copy
     // promotes a still-visible duplicate to representative on the next reload.
+    //
+    // A folder scope replaces the active rule: the photos at or under any of the
+    // named directories (the same prefix test activeClause uses), enabled or not.
+    QString where = activeOnly ? activeClause(QStringLiteral("p")) : QStringLiteral("1");
+    if (!folderScope.isEmpty()) {
+        QStringList terms;
+        for (int i = 0; i < folderScope.size(); ++i)
+            terms.append(QStringLiteral("(p.path = ? OR substr(p.path, 1, length(?) + 1) = ? || '/')"));
+        where = QLatin1Char('(') + terms.join(QStringLiteral(" OR ")) + QLatin1Char(')');
+    }
     QSet<QString> seenHashes;
     QSqlQuery q(m_db);
     q.setForwardOnly(true); // stream rows, don't cache — this is a hot launch query
-    q.exec(QStringLiteral(
-               "SELECT p.id, p.path, p.taken_at, p.hash FROM photos p WHERE %1 "
-               "ORDER BY p.added_at, p.id")
-               .arg(activeOnly ? activeClause(QStringLiteral("p")) : QStringLiteral("1")));
+    q.prepare(QStringLiteral(
+                  "SELECT p.id, p.path, p.taken_at, p.hash FROM photos p WHERE %1 "
+                  "ORDER BY p.added_at, p.id")
+                  .arg(where));
+    for (const QString &folder : folderScope) {
+        q.addBindValue(folder);
+        q.addBindValue(folder);
+        q.addBindValue(folder);
+    }
+    q.exec();
     while (q.next()) {
         Photo p;
         p.id = q.value(0).toInt();

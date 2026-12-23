@@ -20,9 +20,10 @@
 //
 //   omapic query [--count | --json | --jsonl | -0] [--explain] [--strict]
 //                [--sort name|date|tags] [--reverse] [--all-copies]
-//                [--include-disabled] '<query>'
+//                [--include-disabled] [--folder <path>]... '<query>'
 //   omapic tags | albums | categories [--counts | --tsv | --json | --jsonl]
-//                [--all-copies] [--include-disabled]
+//                [--all-copies] [--include-disabled] [--folder <path>]...
+//   omapic folders [--counts | --tsv | --json | --jsonl]
 //   omapic predicates [is] [--tsv]
 //   omapic completion zsh|bash|fish
 //   omapic view [scope/sort flags] [--strict] [--fullscreen] '<query>'
@@ -34,7 +35,9 @@
 // and the library: it never reads the gallery's saved settings (QSettings),
 // which are incidental UI state. The one piece of library state it honours is
 // which folders are enabled, because that lives in the database (see
-// --include-disabled).
+// --include-disabled). --folder names library folders explicitly (roots, or
+// directories under them) and searches those whether or not they are enabled;
+// `omapic folders` lists the roots.
 //
 // Every subcommand that reads the library takes --library <path>; without it
 // the OMAPIC_LIBRARY environment variable is used, and without that the
@@ -56,7 +59,7 @@
 // the app to upgrade it, or newer than this build).
 namespace cli {
 
-enum class Command { None, Query, Tags, Albums, Categories, View, Slideshow, Completion, Predicates };
+enum class Command { None, Query, Tags, Albums, Categories, View, Slideshow, Completion, Predicates, Folders };
 // How a headless command prints. Plain is one path (query) or one name (tags,
 // albums, categories) per line; Count and Nul are query's, Counts (name, tab,
 // photo count) and Tsv (name, count, then the tag's category or the album's
@@ -77,6 +80,9 @@ struct Options {
     QString shell;   // completion: zsh, bash or fish
     QString predicateKey; // predicates: "is" lists that key's values; empty lists the keys
     QString library; // --library <path>; empty when not given
+    // --folder <path>, as given, in order: the library folders (roots, or
+    // directories under them) to search, enabled or not. Empty: the usual scope.
+    QStringList folders;
     Output output = Output::Plain;
     bool explain = false;
     // Refuse any reading that depended on the library's names (every oql::Note)

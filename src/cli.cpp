@@ -5,6 +5,7 @@
 #include "cli.h"
 
 #include <QDateTime>
+#include <QDir>
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonArray>
@@ -42,6 +43,7 @@ const CommandName kCommands[] = {
     {"view", Command::View},
     {"slideshow", Command::Slideshow},
     {"completion", Command::Completion},
+    {"folders", Command::Folders},
 };
 
 // Which commands an option belongs to.
@@ -51,10 +53,11 @@ enum Scope : unsigned {
     View_ = 1u << int(Command::View),
     Slideshow_ = 1u << int(Command::Slideshow),
     Predicates_ = 1u << int(Command::Predicates),
+    Folders_ = 1u << int(Command::Folders),
     WithQuery = Query_ | View_ | Slideshow_,
     Gui = View_ | Slideshow_,
     Names = (1u << int(Command::Tags)) | (1u << int(Command::Albums)) | (1u << int(Command::Categories)),
-    WithLibrary = WithQuery | Names, // every command that reads the library
+    WithLibrary = WithQuery | Names | Folders_, // every command that reads the library
 };
 
 struct OptionSpec {
@@ -71,17 +74,18 @@ const OptionSpec kOptions[] = {
     // scripts pass the line's --library along with every list they fetch.
     {"library", 0, true, WithLibrary | Predicates_, "path", "The library to read (default: $OMAPIC_LIBRARY, else the gallery's)."},
     {"count", 0, false, Query_, "", "Print only the number of matches."},
-    {"counts", 0, false, Names, "", "Print each name, a tab, and its number of photos."},
-    {"tsv", 0, false, Names | Predicates_, "", "Tab-separated: name, photos, then a tag's category or an album's kind (predicates: name, description)."},
-    {"json", 0, false, Query_ | Names, "", "Print an indented JSON array of objects."},
-    {"jsonl", 0, false, Query_ | Names, "", "Print one compact JSON object per line."},
+    {"counts", 0, false, Names | Folders_, "", "Print each name, a tab, and its number of photos."},
+    {"tsv", 0, false, Names | Predicates_ | Folders_, "", "Tab-separated: name, photos, then a tag's category or an album's kind (predicates: name, description; folders: enabled or disabled)."},
+    {"json", 0, false, Query_ | Names | Folders_, "", "Print an indented JSON array of objects."},
+    {"jsonl", 0, false, Query_ | Names | Folders_, "", "Print one compact JSON object per line."},
     {"0", '0', false, Query_, "", "Separate paths with NUL instead of newline (for xargs -0)."},
     {"explain", 0, false, Query_, "", "Print how the query was read instead of matches (exit 0 when it parses)."},
     {"strict", 0, false, WithQuery, "", "Refuse a reading that depends on your tag names or a broken smart album."},
     {"sort", 0, true, WithQuery, "name|date|tags", "Order, as the gallery sorts: name (default), date, tags."},
     {"reverse", 0, false, WithQuery, "", "Reverse the order."},
     {"all-copies", 0, false, WithQuery | Names, "", "Keep duplicate copies of the same content."},
-    {"include-disabled", 0, false, WithQuery | Names, "", "Include photos under disabled folders."},
+    {"include-disabled", 0, false, WithQuery | Names, "", "Include photos under disabled folders (no further effect with --folder)."},
+    {"folder", 0, true, WithQuery | Names, "path", "Only photos under this library folder (a root, or a directory under one); repeatable, searched even when disabled."},
     {"fullscreen", 0, false, Gui, "", "Open full screen."},
     {"interval", 0, true, Slideshow_, "S", "Seconds per photo (default 4)."},
     {"shuffle", 0, false, Slideshow_, "", "Shuffle the photos."},
@@ -153,6 +157,101 @@ int openLibrary(Database &db, const Options &opts, QTextStream &err)
         return kExitLibrary;
     }
     return kExitLibrary;
+}
+
+// --- Folder scope ---------------------------------------------------------------
+
+// A --folder value as a comparable path: absolute (against the current
+// directory), cleaned, without a trailing slash ("/" stays "/").
+QString normalizeFolderArg(const QString &arg)
+{
+    QString p = QDir::cleanPath(QFileInfo(arg).absoluteFilePath());
+    while (p.size() > 1 && p.endsWith(QLatin1Char('/')))
+        p.chop(1);
+    return p;
+}
+
+// The app's membership rule, string-wise: `path` is `folder` or under it.
+bool isAtOrUnder(const QString &path, const QString &folder)
+{
+    return path == folder || (path.startsWith(folder) && path.size() > folder.size()
+                              && path.at(folder.size()) == QLatin1Char('/'));
+}
+
+// Roots worth suggesting for a path that matched none: those sharing the most
+// leading path components with it, best first, at most five.
+QStringList folderSuggestions(const QString &value, const QVector<FolderInfo> &roots)
+{
+    const QStringList want = value.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    QVector<QPair<int, QString>> scored;
+    for (const FolderInfo &f : roots) {
+        const QStringList have = f.path.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        int common = 0;
+        while (common < want.size() && common < have.size() && want.at(common) == have.at(common))
+            ++common;
+        if (common > 0)
+            scored.append({common, f.path});
+    }
+    std::stable_sort(scored.begin(), scored.end(),
+                     [](const QPair<int, QString> &a, const QPair<int, QString> &b) { return a.first > b.first; });
+    QStringList out;
+    for (const auto &sc : scored) {
+        out.append(sc.second);
+        if (out.size() >= 5)
+            break;
+    }
+    return out;
+}
+
+// Resolve every --folder against the library's root folders into the paths
+// loadPhotos scopes by: the value as given when it is a root or under one
+// (string-wise, after normalizing), else by canonical paths on both sides so a
+// symlinked spelling on either side still meets — the result then keeps the
+// stored root's spelling, which is what the photo paths carry. A value under
+// no root is a usage error with suggestions. Duplicates are dropped, order kept.
+int resolveFolders(const Options &opts, Database &db, QTextStream &err, QStringList &scope)
+{
+    if (opts.folders.isEmpty())
+        return kExitMatches;
+    const QVector<FolderInfo> roots = db.loadFolders();
+    for (const QString &arg : opts.folders) {
+        const QString value = normalizeFolderArg(arg);
+        QString resolved;
+        for (const FolderInfo &f : roots) {
+            QString root = f.path;
+            while (root.size() > 1 && root.endsWith(QLatin1Char('/')))
+                root.chop(1);
+            if (isAtOrUnder(value, root)) {
+                resolved = value;
+                break;
+            }
+        }
+        if (resolved.isEmpty()) {
+            const QString canonical = QFileInfo(value).canonicalFilePath();
+            if (!canonical.isEmpty()) {
+                for (const FolderInfo &f : roots) {
+                    const QString canonicalRoot = QFileInfo(f.path).canonicalFilePath();
+                    if (canonicalRoot.isEmpty() || !isAtOrUnder(canonical, canonicalRoot))
+                        continue;
+                    QString root = f.path;
+                    while (root.size() > 1 && root.endsWith(QLatin1Char('/')))
+                        root.chop(1);
+                    resolved = root + canonical.mid(canonicalRoot.size());
+                    break;
+                }
+            }
+        }
+        if (resolved.isEmpty()) {
+            err << "omapic: --folder: '" << arg << "' is not a library folder or under one\n";
+            const QStringList suggestions = folderSuggestions(value, roots);
+            if (!suggestions.isEmpty())
+                err << "  did you mean: " << suggestions.join(QStringLiteral(", ")) << '\n';
+            return kExitUsage;
+        }
+        if (!scope.contains(resolved))
+            scope.append(resolved);
+    }
+    return kExitMatches;
 }
 
 // Print a parse error the way compilers do: the message, the query with a
@@ -312,10 +411,11 @@ photosort::Mode sortMode(const QString &key)
     return photosort::Mode::Name;
 }
 
-int resolveQuery(const Options &opts, Database &db, const oql::Node &tree, QTextStream &err, Resolved &out)
+int resolveQuery(const Options &opts, Database &db, const oql::Node &tree, const QStringList &scope,
+                 QTextStream &err, Resolved &out)
 {
     const oql::EvalContext ctx = db.evalContext();
-    for (const Photo &p : db.loadPhotos(/*activeOnly=*/!opts.includeDisabled)) {
+    for (const Photo &p : db.loadPhotos(/*activeOnly=*/!opts.includeDisabled, scope)) {
         if (p.isDuplicate && !opts.allCopies)
             continue; // the flat view collapses copies by content hash
         if (!oql::matches(tree, p.tagIds, ctx))
@@ -385,11 +485,12 @@ struct NameRow {
 };
 
 // The photos a name list counts: query's default scope (one copy per content,
-// enabled folders, files on disk), widened by the same flags.
-QVector<Photo> scopedPhotos(const Options &opts, Database &db)
+// enabled folders, files on disk), widened by the same flags, or narrowed to
+// the resolved --folder scope.
+QVector<Photo> scopedPhotos(const Options &opts, Database &db, const QStringList &scope)
 {
     QVector<Photo> out;
-    for (const Photo &p : db.loadPhotos(/*activeOnly=*/!opts.includeDisabled)) {
+    for (const Photo &p : db.loadPhotos(/*activeOnly=*/!opts.includeDisabled, scope)) {
         if (p.isDuplicate && !opts.allCopies)
             continue;
         if (!QFileInfo::exists(p.path))
@@ -399,18 +500,19 @@ QVector<Photo> scopedPhotos(const Options &opts, Database &db)
     return out;
 }
 
-QVector<NameRow> nameRows(const Options &opts, Database &db)
+QVector<NameRow> nameRows(const Options &opts, Database &db, const QStringList &scope)
 {
     oql::MapVocabulary vocab;
     db.fillVocabulary(vocab);
-    // Counting walks every photo; the plain list doesn't need to.
-    const bool counting = opts.output != Output::Plain;
+    // Counting walks every photo; the plain list doesn't need to — unless a
+    // folder scope is on, when names with no photo in scope are dropped.
+    const bool counting = opts.output != Output::Plain || !scope.isEmpty();
     QVector<Photo> photos;
     oql::EvalContext ctx;
     QHash<int, int> byTag;      // tag id (album tags included) -> photos carrying it
     QHash<int, int> byCategory; // category id -> photos with any tag in it
     if (counting) {
-        photos = scopedPhotos(opts, db);
+        photos = scopedPhotos(opts, db, scope);
         ctx = db.evalContext();
         for (const Photo &p : photos) {
             QSet<int> categories;
@@ -505,6 +607,10 @@ QVector<NameRow> nameRows(const Options &opts, Database &db)
     default:
         break;
     }
+    // Under a folder scope, only names that occur in it.
+    if (!scope.isEmpty())
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [](const NameRow &r) { return r.count == 0; }),
+                   rows.end());
     // Sorted for people (case-insensitive).
     std::stable_sort(rows.begin(), rows.end(), [](const NameRow &a, const NameRow &b) {
         return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
@@ -512,9 +618,9 @@ QVector<NameRow> nameRows(const Options &opts, Database &db)
     return rows;
 }
 
-int runNameList(const Options &opts, Database &db, QTextStream &out)
+int runNameList(const Options &opts, Database &db, const QStringList &scope, QTextStream &out)
 {
-    const QVector<NameRow> rows = nameRows(opts, db);
+    const QVector<NameRow> rows = nameRows(opts, db, scope);
     switch (opts.output) {
     case Output::Json:
     case Output::Jsonl: {
@@ -548,6 +654,40 @@ int runNameList(const Options &opts, Database &db, QTextStream &out)
     }
     }
     return rows.isEmpty() ? kExitNoMatches : kExitMatches;
+}
+
+// --- The folders ---------------------------------------------------------------
+
+// `omapic folders`: every registered root, enabled or not, in path order, with
+// the number of photo rows under it (the figure Settings > Library shows).
+int runFolders(const Options &opts, Database &db, QTextStream &out)
+{
+    const QVector<FolderInfo> folders = db.loadFolders();
+    switch (opts.output) {
+    case Output::Json:
+    case Output::Jsonl: {
+        QVector<QJsonObject> objects;
+        for (const FolderInfo &f : folders)
+            objects.append({{QStringLiteral("path"), f.path},
+                            {QStringLiteral("count"), f.count},
+                            {QStringLiteral("enabled"), f.enabled}});
+        printJson(objects, opts.output, out);
+        break;
+    }
+    case Output::Counts:
+        for (const FolderInfo &f : folders)
+            out << f.path << '\t' << f.count << '\n';
+        break;
+    case Output::Tsv:
+        for (const FolderInfo &f : folders)
+            out << f.path << '\t' << f.count << '\t' << (f.enabled ? "enabled" : "disabled") << '\n';
+        break;
+    default:
+        for (const FolderInfo &f : folders)
+            out << f.path << '\n';
+        break;
+    }
+    return folders.isEmpty() ? kExitNoMatches : kExitMatches;
 }
 
 // --- The predicates -----------------------------------------------------------
@@ -637,7 +777,7 @@ bool isSubcommand(const QString &arg)
 bool isHeadless(Command c)
 {
     return c == Command::Query || c == Command::Tags || c == Command::Albums || c == Command::Categories
-        || c == Command::Predicates || c == Command::Completion;
+        || c == Command::Predicates || c == Command::Completion || c == Command::Folders;
 }
 
 Command commandFor(const QString &arg)
@@ -753,6 +893,12 @@ Options parse(const QStringList &args)
             o.allCopies = true;
         } else if (n == QLatin1String("include-disabled")) {
             o.includeDisabled = true;
+        } else if (n == QLatin1String("folder")) {
+            if (value.isEmpty()) {
+                o.error = QStringLiteral("--folder needs a path");
+                return o;
+            }
+            o.folders.append(value);
         } else if (n == QLatin1String("fullscreen")) {
             o.fullscreen = true;
         } else if (n == QLatin1String("interval")) {
@@ -827,6 +973,7 @@ QString usage(Command command)
               "       omapic query [options] '<query>'     list the photos matching an OQL query\n"
               "       omapic tags | albums | categories    list names, one per line\n"
               "       omapic predicates [is]               list the query predicates (is: values)\n"
+              "       omapic folders                       list the library's root folders\n"
               "       omapic view [options] '<query>'      open the matches in the viewer\n"
               "       omapic slideshow [options] '<query>' play the matches as a slideshow\n"
               "       omapic completion zsh|bash|fish      print a shell completion script\n"
@@ -873,6 +1020,11 @@ QString usage(Command command)
         ts << "List the query predicate keys (album:, cat:, is:), or with `is` the values\n"
               "is: takes, one per line; --tsv adds a description. The completion scripts\n"
               "fetch these as you type, so they never go stale. No library is read.\n";
+        break;
+    case Command::Folders:
+        ts << "List the library's root folders, one path per line, enabled or not. Counts\n"
+              "(--counts, --tsv, --json, --jsonl) are every photo under the folder, as\n"
+              "Settings > Library shows them.\n";
         break;
     case Command::View: ts << "Open the matching photos in the viewer.\n"; break;
     case Command::Slideshow:
@@ -970,9 +1122,15 @@ int runHeadless(const Options &opts, QTextStream &out, QTextStream &err)
     const int opened = openLibrary(db, opts, err);
     if (opened != kExitMatches)
         return opened;
+    if (opts.command == Command::Folders)
+        return runFolders(opts, db, out);
+    QStringList scope;
+    const int scoped = resolveFolders(opts, db, err, scope);
+    if (scoped != kExitMatches)
+        return scoped;
 
     if (opts.command != Command::Query)
-        return runNameList(opts, db, out);
+        return runNameList(opts, db, scope, out);
 
     Parsed q;
     if (parseQuery(opts, db, err, q) != kExitMatches)
@@ -983,7 +1141,7 @@ int runHeadless(const Options &opts, QTextStream &out, QTextStream &err)
         return kExitMatches;
     }
     Resolved r;
-    const int code = resolveQuery(opts, db, q.tree, err, r);
+    const int code = resolveQuery(opts, db, q.tree, scope, err, r);
     switch (opts.output) {
     case Output::Count:
         out << r.photos.size() << '\n';
@@ -1018,11 +1176,15 @@ int resolveMedia(const Options &opts, QList<QUrl> &urls, QTextStream &err)
     const int opened = openLibrary(db, opts, err);
     if (opened != kExitMatches)
         return opened;
+    QStringList scope;
+    const int scoped = resolveFolders(opts, db, err, scope);
+    if (scoped != kExitMatches)
+        return scoped;
     Parsed q;
     if (parseQuery(opts, db, err, q) != kExitMatches)
         return kExitUsage;
     Resolved r;
-    const int code = resolveQuery(opts, db, q.tree, err, r);
+    const int code = resolveQuery(opts, db, q.tree, scope, err, r);
     if (code != kExitMatches) {
         if (code == kExitNoMatches)
             err << "omapic: nothing matches " << q.canonical << '\n';

@@ -46,6 +46,7 @@ private slots:
 
     void queryListsMatchesInGalleryOrder();
     void queryScopeFlags();
+    void queryFolderScope();
     void querySortFlags();
     void queryOutputShapes();
     void queryExplainAndNotes();
@@ -56,13 +57,16 @@ private slots:
     void listCommands();
     void listCommandCounts();
     void listCommandJson();
+    void listCommandsFolderScope();
     void predicatesCommand();
+    void foldersCommand();
     void libraryChoice();
     void libraryOpenFailures();
     void completionCommand();
     void completionZsh();
     void completionBash();
     void completionBashCompletesInsideQuotes();
+    void completionBashFolderValues();
     void completionBashInsertsThroughReadline();
     void completionFish();
     void resolveMediaForView();
@@ -85,6 +89,12 @@ private:
     // Generate `shell`'s completion script and, when the shell is installed,
     // have it check the syntax (`shell checkFlag script`); QSKIP otherwise.
     void checkCompletionSyntax(const QString &shell, const QString &checkFlag);
+    // The generated bash script, written beside the library; the reason it can't
+    // be driven here (no bash, no built omapic beside the tests) or empty.
+    QString bashCompletionFile(QString *skipReason);
+    // Drive the generated bash script the way readline would for `words` (argv
+    // including "omapic"), against the seeded library, and return COMPREPLY.
+    QStringList completeBash(const QString &file, const QStringList &words);
 
     QTemporaryDir *m_dir = nullptr;
     int m_beach = -1, m_sunset = -1, m_people = -1, m_paris = -1, m_trip = -1, m_place = -1;
@@ -148,6 +158,11 @@ void TestCli::seedLibrary()
     db.insertFolder(on);
     const int offId = db.insertFolder(off);
     db.setFolderEnabled(offId, false);
+    // A third, enabled root with a space in its name and no photos, for the
+    // completion scripts' quoting.
+    const QString one = path(QStringLiteral("on e"));
+    QDir().mkpath(one);
+    db.insertFolder(one);
 
     // b.jpg: beach+sunset, dated 2000; a.jpg: beach, dated 3000, favorite + Trip;
     // c.jpg: a byte-identical copy of a.jpg (same hash, added later);
@@ -188,6 +203,10 @@ void TestCli::dispatchRecognisesSubcommandsOnly()
     QVERIFY(cli::isSubcommand(QStringLiteral("completion")));
     QVERIFY(!cli::isSubcommand(QStringLiteral("./completion")));
     QVERIFY(cli::isHeadless(cli::Command::Completion));
+    QVERIFY(cli::isSubcommand(QStringLiteral("folders")));
+    QVERIFY(!cli::isSubcommand(QStringLiteral("./folders")));
+    QCOMPARE(cli::parse({QStringLiteral("folders")}).command, cli::Command::Folders);
+    QVERIFY(cli::isHeadless(cli::Command::Folders));
     QVERIFY(!cli::isSubcommand(QStringLiteral("./query")));
     QVERIFY(!cli::isSubcommand(QStringLiteral("--")));
     QVERIFY(!cli::isSubcommand(QStringLiteral("photo.jpg")));
@@ -289,6 +308,21 @@ void TestCli::parseValidatesOptions()
     // The old --loop and --no-crossfade are plain unknown options now.
     QVERIFY(cli::parse({QStringLiteral("slideshow"), QStringLiteral("--loop"), QStringLiteral("x")}).error.contains(QStringLiteral("Unknown option --loop")));
     QVERIFY(cli::parse({QStringLiteral("slideshow"), QStringLiteral("--no-crossfade"), QStringLiteral("x")}).error.contains(QStringLiteral("Unknown option --no-crossfade")));
+    // --folder: repeatable, both spellings, query commands and name lists only.
+    {
+        const cli::Options o = cli::parse({QStringLiteral("query"), QStringLiteral("--folder"), QStringLiteral("/a"),
+                                           QStringLiteral("--folder=/b"), QStringLiteral("x")});
+        QVERIFY(o.error.isEmpty());
+        QCOMPARE(o.folders, (QStringList{QStringLiteral("/a"), QStringLiteral("/b")}));
+    }
+    QVERIFY(cli::parse({QStringLiteral("tags"), QStringLiteral("--folder"), QStringLiteral("/a")}).error.isEmpty());
+    QVERIFY(cli::parse({QStringLiteral("slideshow"), QStringLiteral("--folder"), QStringLiteral("/a"), QStringLiteral("x")}).error.isEmpty());
+    QVERIFY(!cli::parse({QStringLiteral("query"), QStringLiteral("x"), QStringLiteral("--folder")}).error.isEmpty()); // needs a value
+    QVERIFY(!cli::parse({QStringLiteral("predicates"), QStringLiteral("--folder"), QStringLiteral("/a")}).error.isEmpty());
+    QVERIFY(!cli::parse({QStringLiteral("folders"), QStringLiteral("--folder"), QStringLiteral("/a")}).error.isEmpty());
+    QVERIFY(!cli::parse({QStringLiteral("folders"), QStringLiteral("--include-disabled")}).error.isEmpty());
+    QVERIFY(!cli::parse({QStringLiteral("folders"), QStringLiteral("x")}).error.isEmpty()); // takes no arguments
+    QVERIFY(cli::parse({QStringLiteral("folders"), QStringLiteral("--tsv"), QStringLiteral("--library=/l")}).error.isEmpty());
     // A usage error exits 2 and prints the usage.
     QString err;
     QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--bogus"), QStringLiteral("x")}, nullptr, &err), cli::kExitUsage);
@@ -308,6 +342,8 @@ void TestCli::helpAndUsage()
     QVERIFY(out.contains(QStringLiteral("--loop-videos")));
     QVERIFY(!out.contains(QStringLiteral("--no-crossfade")));
     QVERIFY(cli::usage().contains(QStringLiteral("omapic -- query")));
+    QVERIFY(cli::usage().contains(QStringLiteral("omapic folders")));
+    QVERIFY(cli::usage(cli::Command::Query).contains(QStringLiteral("--folder <path>")));
 }
 
 void TestCli::queryListsMatchesInGalleryOrder()
@@ -348,6 +384,71 @@ void TestCli::queryScopeFlags()
     QVERIFY(out.contains(QStringLiteral("off/e.jpg")));
     QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--include-disabled"), QStringLiteral("--all-copies"), QStringLiteral("beach")}, &out), cli::kExitMatches);
     QCOMPARE(out.split('\n', Qt::SkipEmptyParts).size(), 4);
+}
+
+void TestCli::queryFolderScope()
+{
+    seedLibrary();
+    const QString on = path(QStringLiteral("on")), off = path(QStringLiteral("off"));
+    QString out, err;
+    auto lines = [&] { return out.split('\n', Qt::SkipEmptyParts); };
+
+    // A root: a and b (c is a copy of a within the scope too, gone.jpg is missing).
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), on, QStringLiteral("beach")}, &out), cli::kExitMatches);
+    QCOMPARE(lines(), (QStringList{path(QStringLiteral("on/a.jpg")), path(QStringLiteral("on/b.jpg"))}));
+    // A subfolder: c is the only copy in scope, so it is listed.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), on + QStringLiteral("/sub"), QStringLiteral("beach")}, &out), cli::kExitMatches);
+    QCOMPARE(lines(), QStringList{path(QStringLiteral("on/sub/c.jpg"))});
+    // A disabled root is searched when named; --include-disabled adds nothing.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), off, QStringLiteral("beach")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(lines(), QStringList{path(QStringLiteral("off/e.jpg"))});
+    QVERIFY(err.isEmpty());
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), on, QStringLiteral("--include-disabled"), QStringLiteral("beach")}, &out), cli::kExitMatches);
+    QCOMPARE(lines().size(), 2);
+    // Several folders union; overlapping ones list each photo once.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), on + QStringLiteral("/sub"), QStringLiteral("--folder"), off, QStringLiteral("beach")}, &out), cli::kExitMatches);
+    QCOMPARE(lines(), (QStringList{path(QStringLiteral("on/sub/c.jpg")), path(QStringLiteral("off/e.jpg"))}));
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), on, QStringLiteral("--folder"), on + QStringLiteral("/sub"), QStringLiteral("beach")}, &out), cli::kExitMatches);
+    QCOMPARE(lines().size(), 2);
+    // Trailing slash, and a relative path from the current directory.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), on + QStringLiteral("/"), QStringLiteral("--count"), QStringLiteral("beach")}, &out), cli::kExitMatches);
+    QCOMPARE(out.trimmed(), QStringLiteral("2"));
+    {
+        const QString cwd = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(m_dir->path()));
+        QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), QStringLiteral("on/sub"), QStringLiteral("beach")}, &out), cli::kExitMatches);
+        QDir::setCurrent(cwd);
+        QCOMPARE(lines(), QStringList{path(QStringLiteral("on/sub/c.jpg"))});
+    }
+    // A symlinked path to a root resolves, and the listed paths are the stored ones.
+    QVERIFY(QFile::link(on, path(QStringLiteral("link"))));
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), path(QStringLiteral("link/sub")), QStringLiteral("beach")}, &out), cli::kExitMatches);
+    QCOMPARE(lines(), QStringList{path(QStringLiteral("on/sub/c.jpg"))});
+    // A root registered through a symlink is found by its real path, and the
+    // listed path keeps the stored (symlinked) spelling.
+    {
+        QVERIFY(QDir().mkpath(path(QStringLiteral("real"))));
+        QVERIFY(QFile::link(path(QStringLiteral("real")), path(QStringLiteral("alias"))));
+        touch(path(QStringLiteral("real/r.jpg")));
+        Database db;
+        QVERIFY(db.open(dbPath(), QStringLiteral("more")));
+        db.insertFolder(path(QStringLiteral("alias")));
+        db.linkPhotoTag(db.insertPhoto(path(QStringLiteral("alias/r.jpg")), QStringLiteral("hr"), 100), m_beach);
+        db = Database();
+        QSqlDatabase::removeDatabase(QStringLiteral("more"));
+    }
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), path(QStringLiteral("real")), QStringLiteral("beach")}, &out), cli::kExitMatches);
+    QCOMPARE(lines(), QStringList{path(QStringLiteral("alias/r.jpg"))});
+    // A root that no longer exists on disk still resolves by its stored path:
+    // exit 1 (its only photo is gone from disk), not a usage error.
+    QVERIFY(QDir(off).removeRecursively());
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), off, QStringLiteral("--count"), QStringLiteral("beach")}, &out), cli::kExitNoMatches);
+    QCOMPARE(out.trimmed(), QStringLiteral("0"));
+    // Not a library folder: exit 2, the message, and a suggestion.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), path(QStringLiteral("nowhere")), QStringLiteral("beach")}, &out, &err), cli::kExitUsage);
+    QVERIFY(err.contains(QStringLiteral("--folder: '") + path(QStringLiteral("nowhere")) + QStringLiteral("' is not a library folder or under one")));
+    QVERIFY(err.contains(QStringLiteral("did you mean: ")));
+    QVERIFY(err.contains(on));
 }
 
 void TestCli::querySortFlags()
@@ -634,6 +735,37 @@ void TestCli::listCommandJson()
     QCOMPARE(cats.first().toObject(), (QJsonObject{{QStringLiteral("name"), QStringLiteral("Place")}, {QStringLiteral("count"), 1}}));
 }
 
+void TestCli::listCommandsFolderScope()
+{
+    seedLibrary();
+    const QString on = path(QStringLiteral("on")), sub = on + QStringLiteral("/sub");
+    QString out;
+    // Counts within the scope; names with no in-scope photo are dropped in every shape.
+    QCOMPARE(run({QStringLiteral("tags"), QStringLiteral("--counts"), QStringLiteral("--folder"), sub}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("beach\t1\n"));
+    QCOMPARE(run({QStringLiteral("tags"), QStringLiteral("--folder"), sub}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("beach\n"));
+    QCOMPARE(run({QStringLiteral("tags"), QStringLiteral("--tsv"), QStringLiteral("--folder"), on}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("beach\t2\t\nParis\t1\tPlace\npeople\t1\t\nsunset\t1\t\n"));
+    // No album has a photo under on/sub: empty, exit 1.
+    QCOMPARE(run({QStringLiteral("albums"), QStringLiteral("--folder"), sub}, &out), cli::kExitNoMatches);
+    QVERIFY(out.isEmpty());
+    QCOMPARE(run({QStringLiteral("albums"), QStringLiteral("--counts"), QStringLiteral("--folder"), on}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Beachy\t1\nFavorites\t1\nTrip\t1\n"));
+    QCOMPARE(run({QStringLiteral("categories"), QStringLiteral("--json"), QStringLiteral("--folder"), on}, &out), cli::kExitMatches);
+    QCOMPARE(QJsonDocument::fromJson(out.toUtf8()).array().first().toObject().value(QStringLiteral("count")).toInt(), 1);
+    // A disabled root is counted when named.
+    QCOMPARE(run({QStringLiteral("tags"), QStringLiteral("--counts"), QStringLiteral("--folder"), path(QStringLiteral("off"))}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("beach\t1\n"));
+    // An unknown folder is the same usage error as for query.
+    QString err;
+    QCOMPARE(run({QStringLiteral("tags"), QStringLiteral("--folder"), path(QStringLiteral("nowhere"))}, &out, &err), cli::kExitUsage);
+    QVERIFY(err.contains(QStringLiteral("is not a library folder or under one")));
+    // Without --folder the plain list is still the whole vocabulary.
+    QCOMPARE(run({QStringLiteral("tags")}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("beach\nParis\npeople\nsunset\n"));
+}
+
 void TestCli::predicatesCommand()
 {
     QString out, err;
@@ -665,6 +797,40 @@ void TestCli::predicatesCommand()
     QVERIFY(cli::isHeadless(cli::Command::Predicates));
     QCOMPARE(runRaw({QStringLiteral("predicates"), QStringLiteral("--help")}, &out), cli::kExitMatches);
     QVERIFY(out.contains(QStringLiteral("Usage: omapic predicates")));
+}
+
+void TestCli::foldersCommand()
+{
+    seedLibrary();
+    const QString on = path(QStringLiteral("on")), off = path(QStringLiteral("off")), one = path(QStringLiteral("on e"));
+    QString out;
+    // Every root, enabled or not, ordered by path ("off" < "on" < "on e").
+    QCOMPARE(run({QStringLiteral("folders")}, &out), cli::kExitMatches);
+    QCOMPARE(out, off + '\n' + on + '\n' + one + '\n');
+    // Counts are every photo row under the folder: on has a, b, sub/c, d and the
+    // missing gone.jpg; "on e" is registered but empty.
+    QCOMPARE(run({QStringLiteral("folders"), QStringLiteral("--counts")}, &out), cli::kExitMatches);
+    QCOMPARE(out, off + QStringLiteral("\t1\n") + on + QStringLiteral("\t5\n") + one + QStringLiteral("\t0\n"));
+    QCOMPARE(run({QStringLiteral("folders"), QStringLiteral("--tsv")}, &out), cli::kExitMatches);
+    QCOMPARE(out, off + QStringLiteral("\t1\tdisabled\n") + on + QStringLiteral("\t5\tenabled\n") + one + QStringLiteral("\t0\tenabled\n"));
+    QCOMPARE(run({QStringLiteral("folders"), QStringLiteral("--json")}, &out), cli::kExitMatches);
+    const QJsonArray arr = QJsonDocument::fromJson(out.toUtf8()).array();
+    QCOMPARE(arr.size(), 3);
+    QCOMPARE(arr.first().toObject(), (QJsonObject{{QStringLiteral("path"), off}, {QStringLiteral("count"), 1}, {QStringLiteral("enabled"), false}}));
+    QCOMPARE(run({QStringLiteral("folders"), QStringLiteral("--jsonl")}, &out), cli::kExitMatches);
+    QCOMPARE(out.split('\n', Qt::SkipEmptyParts).size(), 3);
+    // A library with no folders: nothing listed, exit 1.
+    {
+        Database db;
+        QVERIFY(db.open(path(QStringLiteral("empty.db")), QStringLiteral("empty")));
+        db = Database();
+        QSqlDatabase::removeDatabase(QStringLiteral("empty"));
+    }
+    QCOMPARE(runRaw({QStringLiteral("folders"), QStringLiteral("--library=") + path(QStringLiteral("empty.db"))}, &out), cli::kExitNoMatches);
+    QVERIFY(out.isEmpty());
+    // --help names the subcommand.
+    QCOMPARE(runRaw({QStringLiteral("folders"), QStringLiteral("--help")}, &out), cli::kExitMatches);
+    QVERIFY(out.startsWith(QStringLiteral("Usage: omapic folders")));
 }
 
 void TestCli::libraryChoice()
@@ -769,6 +935,12 @@ void TestCli::resolveMediaForView()
     QVERIFY(urls.isEmpty());
     err.flush();
     QVERIFY(e.contains(QStringLiteral("nothing matches")));
+    urls.clear();
+    QCOMPARE(cli::resolveMedia(cli::parse({QStringLiteral("view"), QStringLiteral("--folder"), path(QStringLiteral("on/sub")), QStringLiteral("beach")}), urls, err),
+             cli::kExitMatches);
+    QCOMPARE(urls, QList<QUrl>{QUrl::fromLocalFile(path(QStringLiteral("on/sub/c.jpg")))});
+    QCOMPARE(cli::resolveMedia(cli::parse({QStringLiteral("view"), QStringLiteral("--folder"), path(QStringLiteral("nowhere")), QStringLiteral("beach")}), urls, err),
+             cli::kExitUsage);
     QCOMPARE(cli::resolveMedia(cli::parse({QStringLiteral("view"), QStringLiteral("zzz")}), urls, err),
              cli::kExitUsage);
     QCOMPARE(cli::resolveMedia(cli::parse({QStringLiteral("view")}), urls, err), cli::kExitUsage);
@@ -864,43 +1036,61 @@ void TestCli::completionCommand()
     }
 }
 
+QString TestCli::bashCompletionFile(QString *skipReason)
+{
+    if (QStandardPaths::findExecutable(QStringLiteral("bash")).isEmpty()) {
+        *skipReason = QStringLiteral("bash is not installed");
+        return {};
+    }
+    const QString binDir = QCoreApplication::applicationDirPath() + QStringLiteral("/..");
+    if (!QFile::exists(binDir + QStringLiteral("/omapic"))) {
+        *skipReason = QStringLiteral("the omapic binary is not beside the tests");
+        return {};
+    }
+    const QString file = path(QStringLiteral("completion.bash"));
+    QFile f(file);
+    if (!f.open(QIODevice::WriteOnly)) {
+        *skipReason = QStringLiteral("cannot write the script");
+        return {};
+    }
+    f.write(cli::completionScript(QStringLiteral("bash")).toUtf8());
+    return file;
+}
+
+QStringList TestCli::completeBash(const QString &file, const QStringList &words)
+{
+    const QString bash = QStandardPaths::findExecutable(QStringLiteral("bash"));
+    const QString binDir = QCoreApplication::applicationDirPath() + QStringLiteral("/..");
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("PATH"), binDir + QLatin1Char(':') + env.value(QStringLiteral("PATH")));
+    env.insert(QStringLiteral("OMAPIC_LIBRARY"), dbPath());
+    QStringList quoted;
+    for (const QString &w : words)
+        quoted.append(QLatin1Char('\'') + QString(w).replace(QLatin1Char('\''), QStringLiteral("'\\''")) + QLatin1Char('\''));
+    const QString script = QStringLiteral(
+        "source '%1'; COMP_WORDS=(%2); COMP_CWORD=%3; COMP_LINE=\"${COMP_WORDS[*]}\"; "
+        "COMP_POINT=${#COMP_LINE}; _omapic; printf '%s\\n' \"${COMPREPLY[@]}\"")
+        .arg(file, quoted.join(QLatin1Char(' ')), QString::number(words.size() - 1));
+    QProcess p;
+    p.setProcessEnvironment(env);
+    p.start(bash, {QStringLiteral("-c"), script});
+    if (!p.waitForFinished(30000))
+        return QStringList{QStringLiteral("<timeout>")};
+    return QString::fromUtf8(p.readAllStandardOutput()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+}
+
 void TestCli::completionBashCompletesInsideQuotes()
 {
     // Drive the generated bash script the way readline would, with the current
     // word opened by a quote the shell hasn't closed yet, against the seeded
     // library (the script runs `omapic tags --tsv`, so the built binary must be
     // on PATH and OMAPIC_LIBRARY names the library).
-    const QString bash = QStandardPaths::findExecutable(QStringLiteral("bash"));
-    if (bash.isEmpty())
-        QSKIP("bash is not installed");
-    const QString binDir = QCoreApplication::applicationDirPath() + QStringLiteral("/..");
-    if (!QFile::exists(binDir + QStringLiteral("/omapic")))
-        QSKIP("the omapic binary is not beside the tests");
+    QString why;
+    const QString file = bashCompletionFile(&why);
+    if (file.isEmpty())
+        QSKIP(qPrintable(why));
     seedLibrary();
-    const QString file = path(QStringLiteral("completion.bash"));
-    QFile f(file);
-    QVERIFY(f.open(QIODevice::WriteOnly));
-    f.write(cli::completionScript(QStringLiteral("bash")).toUtf8());
-    f.close();
-
-    auto complete = [&](const QStringList &words) {
-        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-        env.insert(QStringLiteral("PATH"), binDir + QLatin1Char(':') + env.value(QStringLiteral("PATH")));
-        env.insert(QStringLiteral("OMAPIC_LIBRARY"), dbPath());
-        QStringList quoted;
-        for (const QString &w : words)
-            quoted.append(QLatin1Char('\'') + QString(w).replace(QLatin1Char('\''), QStringLiteral("'\\''")) + QLatin1Char('\''));
-        const QString script = QStringLiteral(
-            "source '%1'; COMP_WORDS=(%2); COMP_CWORD=%3; COMP_LINE=\"${COMP_WORDS[*]}\"; "
-            "COMP_POINT=${#COMP_LINE}; _omapic; printf '%s\\n' \"${COMPREPLY[@]}\"")
-            .arg(file, quoted.join(QLatin1Char(' ')), QString::number(words.size() - 1));
-        QProcess p;
-        p.setProcessEnvironment(env);
-        p.start(bash, {QStringLiteral("-c"), script});
-        if (!p.waitForFinished(30000))
-            return QStringList{QStringLiteral("<timeout>")};
-        return QString::fromUtf8(p.readAllStandardOutput()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-    };
+    auto complete = [&](const QStringList &words) { return completeBash(file, words); };
 
     // Unquoted: backslash-escaped, as before.
     QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("sun")}),
@@ -927,6 +1117,49 @@ void TestCli::completionBashCompletesInsideQuotes()
     // A quote around the whole word, NOT included.
     QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("\"-peo")}),
              QStringList{QStringLiteral("-people\"")});
+}
+
+void TestCli::completionBashFolderValues()
+{
+    QString why;
+    const QString file = bashCompletionFile(&why);
+    if (file.isEmpty())
+        QSKIP(qPrintable(why));
+    seedLibrary();
+    const QString on = path(QStringLiteral("on")), off = path(QStringLiteral("off"));
+    // --folder offers the library roots plus directories, as raw file names (the
+    // script sets -o filenames, so readline quotes them and adds the slash).
+    QStringList got = completeBash(file, {QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("--folder"), m_dir->path() + QStringLiteral("/o")});
+    QVERIFY2(got.contains(on), qPrintable(got.join(QLatin1Char('|'))));
+    QVERIFY(got.contains(off));
+    QVERIFY(got.contains(path(QStringLiteral("on e"))));
+    QCOMPARE(got.count(on), 1); // the directory pass does not repeat a root
+    // A subdirectory that is not a root still completes as a directory.
+    got = completeBash(file, {QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("--folder"), on + QStringLiteral("/s")});
+    QCOMPARE(got, QStringList{on + QStringLiteral("/sub")});
+    // The same after --folder= and for the name lists.
+    got = completeBash(file, {QStringLiteral("omapic"), QStringLiteral("tags"), QStringLiteral("--folder"), QStringLiteral("="), m_dir->path() + QStringLiteral("/of")});
+    QCOMPARE(got, QStringList{off});
+    // A --folder on the line narrows the tags offered.
+    got = completeBash(file, {QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("--folder"), on + QStringLiteral("/sub"), QStringLiteral("")});
+    QVERIFY2(got.contains(QStringLiteral("beach")), qPrintable(got.join(QLatin1Char('|'))));
+    QVERIFY(!got.contains(QStringLiteral("sunset")));
+    // ...also when that value is quoted or backslash-escaped on the line, as
+    // readline leaves a completed path with a space: the quoting is undone
+    // before it is passed on.
+    got = completeBash(file, {QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("--folder"), QLatin1Char('\'') + on + QLatin1Char('\''), QStringLiteral("")});
+    QVERIFY2(got.contains(QStringLiteral("sunset")), qPrintable(got.join(QLatin1Char('|'))));
+    got = completeBash(file, {QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("--folder=\"") + off + QLatin1Char('"'), QStringLiteral("")});
+    QVERIFY2(got.contains(QStringLiteral("beach")), qPrintable(got.join(QLatin1Char('|'))));
+    QVERIFY(!got.contains(QStringLiteral("sunset")));
+    got = completeBash(file, {QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("--folder"), m_dir->path() + QStringLiteral("/o\\ff"), QStringLiteral("")});
+    QVERIFY2(got.contains(QStringLiteral("beach")), qPrintable(got.join(QLatin1Char('|'))));
+    QVERIFY(!got.contains(QStringLiteral("sunset")));
+    // The folders subcommand completes and takes the list options.
+    QVERIFY(completeBash(file, {QStringLiteral("omapic"), QStringLiteral("fol")}).contains(QStringLiteral("folders")));
+    got = completeBash(file, {QStringLiteral("omapic"), QStringLiteral("folders"), QStringLiteral("--")});
+    QVERIFY(got.contains(QStringLiteral("--tsv")));
+    QVERIFY(!got.contains(QStringLiteral("--folder")));
 }
 
 void TestCli::completionBashInsertsThroughReadline()
