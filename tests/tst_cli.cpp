@@ -57,6 +57,7 @@ private slots:
     void listCommands();
     void listCommandCounts();
     void listCommandJson();
+    void listCommandsFolderScope();
     void predicatesCommand();
     void libraryChoice();
     void libraryOpenFailures();
@@ -724,6 +725,37 @@ void TestCli::listCommandJson()
     const QJsonArray cats = QJsonDocument::fromJson(out.toUtf8()).array();
     QCOMPARE(cats.size(), 1);
     QCOMPARE(cats.first().toObject(), (QJsonObject{{QStringLiteral("name"), QStringLiteral("Place")}, {QStringLiteral("count"), 1}}));
+}
+
+void TestCli::listCommandsFolderScope()
+{
+    seedLibrary();
+    const QString on = path(QStringLiteral("on")), sub = on + QStringLiteral("/sub");
+    QString out;
+    // Counts within the scope; names with no in-scope photo are dropped in every shape.
+    QCOMPARE(run({QStringLiteral("tags"), QStringLiteral("--counts"), QStringLiteral("--folder"), sub}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("beach\t1\n"));
+    QCOMPARE(run({QStringLiteral("tags"), QStringLiteral("--folder"), sub}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("beach\n"));
+    QCOMPARE(run({QStringLiteral("tags"), QStringLiteral("--tsv"), QStringLiteral("--folder"), on}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("beach\t2\t\nParis\t1\tPlace\npeople\t1\t\nsunset\t1\t\n"));
+    // No album has a photo under on/sub: empty, exit 1.
+    QCOMPARE(run({QStringLiteral("albums"), QStringLiteral("--folder"), sub}, &out), cli::kExitNoMatches);
+    QVERIFY(out.isEmpty());
+    QCOMPARE(run({QStringLiteral("albums"), QStringLiteral("--counts"), QStringLiteral("--folder"), on}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Beachy\t1\nFavorites\t1\nTrip\t1\n"));
+    QCOMPARE(run({QStringLiteral("categories"), QStringLiteral("--json"), QStringLiteral("--folder"), on}, &out), cli::kExitMatches);
+    QCOMPARE(QJsonDocument::fromJson(out.toUtf8()).array().first().toObject().value(QStringLiteral("count")).toInt(), 1);
+    // A disabled root is counted when named.
+    QCOMPARE(run({QStringLiteral("tags"), QStringLiteral("--counts"), QStringLiteral("--folder"), path(QStringLiteral("off"))}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("beach\t1\n"));
+    // An unknown folder is the same usage error as for query.
+    QString err;
+    QCOMPARE(run({QStringLiteral("tags"), QStringLiteral("--folder"), path(QStringLiteral("nowhere"))}, &out, &err), cli::kExitUsage);
+    QVERIFY(err.contains(QStringLiteral("is not a library folder or under one")));
+    // Without --folder the plain list is still the whole vocabulary.
+    QCOMPARE(run({QStringLiteral("tags")}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("beach\nParis\npeople\nsunset\n"));
 }
 
 void TestCli::predicatesCommand()

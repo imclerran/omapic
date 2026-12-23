@@ -485,11 +485,12 @@ struct NameRow {
 };
 
 // The photos a name list counts: query's default scope (one copy per content,
-// enabled folders, files on disk), widened by the same flags.
-QVector<Photo> scopedPhotos(const Options &opts, Database &db)
+// enabled folders, files on disk), widened by the same flags, or narrowed to
+// the resolved --folder scope.
+QVector<Photo> scopedPhotos(const Options &opts, Database &db, const QStringList &scope)
 {
     QVector<Photo> out;
-    for (const Photo &p : db.loadPhotos(/*activeOnly=*/!opts.includeDisabled)) {
+    for (const Photo &p : db.loadPhotos(/*activeOnly=*/!opts.includeDisabled, scope)) {
         if (p.isDuplicate && !opts.allCopies)
             continue;
         if (!QFileInfo::exists(p.path))
@@ -499,18 +500,19 @@ QVector<Photo> scopedPhotos(const Options &opts, Database &db)
     return out;
 }
 
-QVector<NameRow> nameRows(const Options &opts, Database &db)
+QVector<NameRow> nameRows(const Options &opts, Database &db, const QStringList &scope)
 {
     oql::MapVocabulary vocab;
     db.fillVocabulary(vocab);
-    // Counting walks every photo; the plain list doesn't need to.
-    const bool counting = opts.output != Output::Plain;
+    // Counting walks every photo; the plain list doesn't need to — unless a
+    // folder scope is on, when names with no photo in scope are dropped.
+    const bool counting = opts.output != Output::Plain || !scope.isEmpty();
     QVector<Photo> photos;
     oql::EvalContext ctx;
     QHash<int, int> byTag;      // tag id (album tags included) -> photos carrying it
     QHash<int, int> byCategory; // category id -> photos with any tag in it
     if (counting) {
-        photos = scopedPhotos(opts, db);
+        photos = scopedPhotos(opts, db, scope);
         ctx = db.evalContext();
         for (const Photo &p : photos) {
             QSet<int> categories;
@@ -605,6 +607,10 @@ QVector<NameRow> nameRows(const Options &opts, Database &db)
     default:
         break;
     }
+    // Under a folder scope, only names that occur in it.
+    if (!scope.isEmpty())
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [](const NameRow &r) { return r.count == 0; }),
+                   rows.end());
     // Sorted for people (case-insensitive).
     std::stable_sort(rows.begin(), rows.end(), [](const NameRow &a, const NameRow &b) {
         return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
@@ -612,9 +618,9 @@ QVector<NameRow> nameRows(const Options &opts, Database &db)
     return rows;
 }
 
-int runNameList(const Options &opts, Database &db, QTextStream &out)
+int runNameList(const Options &opts, Database &db, const QStringList &scope, QTextStream &out)
 {
-    const QVector<NameRow> rows = nameRows(opts, db);
+    const QVector<NameRow> rows = nameRows(opts, db, scope);
     switch (opts.output) {
     case Output::Json:
     case Output::Jsonl: {
@@ -1088,7 +1094,7 @@ int runHeadless(const Options &opts, QTextStream &out, QTextStream &err)
         return scoped;
 
     if (opts.command != Command::Query)
-        return runNameList(opts, db, out);
+        return runNameList(opts, db, scope, out);
 
     Parsed q;
     if (parseQuery(opts, db, err, q) != kExitMatches)
