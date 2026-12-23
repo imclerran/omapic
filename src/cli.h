@@ -20,9 +20,10 @@
 //
 //   omapic query [--count | --json | --jsonl | -0] [--explain] [--strict]
 //                [--sort name|date|tags] [--reverse] [--all-copies]
-//                [--include-disabled] '<query>'
+//                [--include-disabled] [--folder <path>]... '<query>'
 //   omapic tags | albums | categories [--counts | --tsv | --json | --jsonl]
-//                [--all-copies] [--include-disabled]
+//                [--all-copies] [--include-disabled] [--folder <path>]...
+//   omapic folders [--counts | --tsv | --json | --jsonl]
 //   omapic predicates [is] [--tsv]
 //   omapic completion zsh|bash|fish
 //   omapic view [scope/sort flags] [--strict] [--fullscreen] '<query>'
@@ -34,7 +35,9 @@
 // and the library: it never reads the gallery's saved settings (QSettings),
 // which are incidental UI state. The one piece of library state it honours is
 // which folders are enabled, because that lives in the database (see
-// --include-disabled).
+// --include-disabled). --folder names library folders explicitly (roots, or
+// directories under them) and searches those whether or not they are enabled;
+// `omapic folders` lists the roots.
 //
 // Every subcommand that reads the library takes --library <path>; without it
 // the OMAPIC_LIBRARY environment variable is used, and without that the
