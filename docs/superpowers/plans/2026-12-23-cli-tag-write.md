@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Add `omapic tag` and `omapic untag`, the CLI's first write commands: apply or remove one or more tags on photos chosen by path, stdin or OQL query, through the same database code the gallery uses.
+**Goal:** Add `omapic tag` and `omapic untag`, the CLI's first write commands: apply or remove one or more tags (bare words) on photos chosen with `--paths` (arguments or stdin) or `--query`, through the same database code the gallery uses.
 
 **Architecture:** The per-photo tag/untag work that `Library` and `LibraryWorker` inline today moves into two `Database` methods, which the app's call sites and the CLI both call. `Database` gains a read-write open that refuses schema mismatches without migrating, a `BEGIN IMMEDIATE` transaction so the CLI takes the write lock up front, and three small lookups (reserved names, album display names, photo by exact path). `cli.cpp` gains the two commands (parsing, selection, validation, the one-transaction write) and `clicompletion.cpp` the completions for them.
 
@@ -23,7 +23,7 @@
 
 ## Review Focus
 
-1. A `-t` value that is blank or only whitespace (`-t ''`, `-t ' '`): usage error, not a tag named `''`. Test: Task 3 `parseWriteCommands`.
+1. A tag word that is blank or only whitespace (`omapic tag '' --paths a.jpg`): usage error, not a tag named `''`. Test: Task 3 `parseWriteCommands`.
 2. The same photo selected twice (listed twice, or a path and its byte-identical copy): the summary counts distinct photos and the write is idempotent. Test: Task 4 `tagByPaths`.
 3. A photo under a disabled folder given by explicit path: it is tagged, because an explicit path is explicit intent. Test: Task 4 `tagByPaths`.
 4. `--dry-run` with a bad path or bad name exits exactly as the real run would and writes nothing. Test: Task 4 `tagDryRun`.
@@ -347,18 +347,20 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 **Interfaces:**
 - Produces (in `cli.h`):
   - `enum class Command { ..., Folders, Tag, Untag };` (appended, so existing bit positions hold).
-  - `Options` gains: `QStringList tags;` (every `-t`/`--tag` value, as typed, in order), `QStringList paths;` (positional photo paths, as typed, in order, without `-`), `bool readStdin = false;` (a lone `-` positional), `bool nulInput = false;` (`-0` on a write command), `bool dryRun = false;`. `opts.query` carries the `--query` value.
+  - `Options` gains: `QStringList tags;` (every bare word before `--paths`, as typed, in order), `QStringList paths;` (the `--paths` value and every bare word after it, as typed, in order, without `-`), `bool pathsGiven = false;` (`--paths` was on the line), `bool readStdin = false;` (a `-` among the paths), `bool nulInput = false;` (`-0` on a write command), `bool dryRun = false;`. `opts.query` carries the `--query` value.
   - `bool isHeadless(Command)` true for `Tag` and `Untag`.
-- Options accepted by both write commands: `-t/--tag <name>` (repeatable), `--query <query>`, `--folder <path>` (repeatable), `--include-disabled`, `--strict`, `--dry-run`, `-0`, `--library <path>`, `-h/--help`.
+- Options accepted by both write commands: `--paths <path>` (the separator; `--paths=<path>` too), `--query <query>`, `--folder <path>` (repeatable), `--include-disabled`, `--strict`, `--dry-run`, `-0`, `--library <path>`, `-h/--help`. Options are recognised anywhere before `--`, on either side of `--paths`. Short options count anywhere on a write command (there is no query text to confuse them).
+- Word rules: a bare word before `--paths` is a tag; `--paths <word>` and every bare word after it is a path, `-` meaning stdin; after `--`, every word is literal and joins the current side. A word beginning with one dash that is not an option (`-draft`) is a bare word, as for `query`.
 - Usage errors (exit 2), exact text, `tag`/`untag` substituted:
-  - no `-t`: `tag needs at least one --tag <name>`
-  - a `-t` value blank after `simplified()`: `--tag needs a name`
-  - neither paths/`-` nor `--query`: `tag needs photo paths, - for stdin, or --query`
-  - both: `tag takes photo paths or --query, not both`
-  - `-0` without `-`: `-0 needs - (paths on stdin)`
+  - no tag word: `tag needs at least one tag name`
+  - a tag word blank after `simplified()`: `a tag name must not be blank`
+  - neither `--paths` nor `--query`: `tag needs --paths <path>... or --query <query>`
+  - both: `tag takes --paths or --query, not both`
+  - `-0` without `-`: `-0 needs --paths -`
   - `--folder`, `--include-disabled` or `--strict` without `--query`: `--folder needs --query` (naming the option given)
   - `--query ''`: `--query needs a query`
-  - any option not in the list above (e.g. `--count`, `--all-copies`, `--sort`): the existing `Unknown option …` error.
+  - `--paths` as the last word: the existing `Option --paths needs a value`
+  - any option not in the list above (`--count`, `--all-copies`, `--sort`, …): the existing `Unknown option …` error.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -368,66 +370,69 @@ Add to `TestCli`: slot `parseWriteCommands`, and extend `dispatchRecognisesSubco
 void TestCli::parseWriteCommands()
 {
     using cli::parse;
-    cli::Options o = parse({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("vacation"),
+    cli::Options o = parse({QStringLiteral("tag"), QStringLiteral("vacation"), QStringLiteral("--paths"),
                             QStringLiteral("a.jpg"), QStringLiteral("b.jpg")});
     QCOMPARE(o.command, cli::Command::Tag);
     QVERIFY2(o.error.isEmpty(), qPrintable(o.error));
     QCOMPARE(o.tags, QStringList({QStringLiteral("vacation")}));
     QCOMPARE(o.paths, QStringList({QStringLiteral("a.jpg"), QStringLiteral("b.jpg")}));
-    QVERIFY(!o.readStdin);
-    // Repeatable, in both spellings; values are literal, dash or not.
-    o = parse({QStringLiteral("untag"), QStringLiteral("--tag"), QStringLiteral("-draft"), QStringLiteral("--tag=b"),
-               QStringLiteral("-t"), QStringLiteral("-t"), QStringLiteral("x.jpg")});
+    QVERIFY(o.pathsGiven && !o.readStdin);
+    // Several tags, one with a leading dash; --paths= form; options after --paths.
+    o = parse({QStringLiteral("untag"), QStringLiteral("-draft"), QStringLiteral("summer trip"), QStringLiteral("--paths=x.jpg"),
+               QStringLiteral("y.jpg"), QStringLiteral("--dry-run")});
     QCOMPARE(o.command, cli::Command::Untag);
     QVERIFY2(o.error.isEmpty(), qPrintable(o.error));
-    QCOMPARE(o.tags, QStringList({QStringLiteral("-draft"), QStringLiteral("b"), QStringLiteral("-t")}));
-    // Short options count anywhere on a write command (no query text to confuse them).
-    o = parse({QStringLiteral("tag"), QStringLiteral("a.jpg"), QStringLiteral("-t"), QStringLiteral("late")});
+    QCOMPARE(o.tags, QStringList({QStringLiteral("-draft"), QStringLiteral("summer trip")}));
+    QCOMPARE(o.paths, QStringList({QStringLiteral("x.jpg"), QStringLiteral("y.jpg")}));
+    QVERIFY(o.dryRun);
+    // Options before the tags, and between tags and --paths.
+    o = parse({QStringLiteral("tag"), QStringLiteral("--library=l.db"), QStringLiteral("v"), QStringLiteral("-0"),
+               QStringLiteral("--paths"), QStringLiteral("-")});
     QVERIFY2(o.error.isEmpty(), qPrintable(o.error));
-    QCOMPARE(o.tags, QStringList({QStringLiteral("late")}));
-    QCOMPARE(o.paths, QStringList({QStringLiteral("a.jpg")}));
-    // stdin, newline or NUL separated.
-    o = parse({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("v"), QStringLiteral("-")});
-    QVERIFY(o.error.isEmpty() && o.readStdin && !o.nulInput && o.paths.isEmpty());
-    o = parse({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("v"), QStringLiteral("-"), QStringLiteral("-0")});
-    QVERIFY(o.error.isEmpty() && o.readStdin && o.nulInput);
-    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("v"), QStringLiteral("-0"), QStringLiteral("a.jpg")}).error,
-             QStringLiteral("-0 needs - (paths on stdin)"));
-    // A path after -- may start with a dash.
-    o = parse({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("v"), QStringLiteral("--"), QStringLiteral("-t.jpg")});
+    QCOMPARE(o.library, QStringLiteral("l.db"));
+    QVERIFY(o.readStdin && o.nulInput && o.paths.isEmpty());
+    // stdin beside arguments.
+    o = parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("-")});
+    QVERIFY(o.error.isEmpty() && o.readStdin && o.paths == QStringList{QStringLiteral("a.jpg")});
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("-0"), QStringLiteral("--paths"), QStringLiteral("a.jpg")}).error,
+             QStringLiteral("-0 needs --paths -"));
+    // After --, every word is literal and joins the current side.
+    o = parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("--"),
+               QStringLiteral("-t.jpg"), QStringLiteral("--dry-run")});
     QVERIFY2(o.error.isEmpty(), qPrintable(o.error));
-    QCOMPARE(o.paths, QStringList({QStringLiteral("-t.jpg")}));
-    // --query with the query scope flags; --dry-run.
-    o = parse({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("v"), QStringLiteral("--query"), QStringLiteral("beach sunset"),
+    QCOMPARE(o.paths, QStringList({QStringLiteral("a.jpg"), QStringLiteral("-t.jpg"), QStringLiteral("--dry-run")}));
+    QVERIFY(!o.dryRun);
+    // --query with the query scope flags.
+    o = parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("w"), QStringLiteral("--query"), QStringLiteral("beach sunset"),
                QStringLiteral("--folder"), QStringLiteral("/x"), QStringLiteral("--include-disabled"), QStringLiteral("--strict"),
                QStringLiteral("--dry-run")});
     QVERIFY2(o.error.isEmpty(), qPrintable(o.error));
+    QCOMPARE(o.tags, QStringList({QStringLiteral("v"), QStringLiteral("w")}));
     QCOMPARE(o.query, QStringLiteral("beach sunset"));
     QCOMPARE(o.folders, QStringList({QStringLiteral("/x")}));
-    QVERIFY(o.includeDisabled && o.strict && o.dryRun && o.paths.isEmpty());
+    QVERIFY(o.includeDisabled && o.strict && o.dryRun && !o.pathsGiven);
     // Usage errors.
-    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("a.jpg")}).error, QStringLiteral("tag needs at least one --tag <name>"));
-    QCOMPARE(parse({QStringLiteral("untag"), QStringLiteral("a.jpg")}).error, QStringLiteral("untag needs at least one --tag <name>"));
-    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral(" "), QStringLiteral("a.jpg")}).error, QStringLiteral("--tag needs a name"));
-    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("v")}).error,
-             QStringLiteral("tag needs photo paths, - for stdin, or --query"));
-    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("v"), QStringLiteral("a.jpg"), QStringLiteral("--query"), QStringLiteral("x")}).error,
-             QStringLiteral("tag takes photo paths or --query, not both"));
-    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("v"), QStringLiteral("-"), QStringLiteral("--query"), QStringLiteral("x")}).error,
-             QStringLiteral("tag takes photo paths or --query, not both"));
-    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("v"), QStringLiteral("a.jpg"), QStringLiteral("--folder"), QStringLiteral("/x")}).error,
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("--paths"), QStringLiteral("a.jpg")}).error, QStringLiteral("tag needs at least one tag name"));
+    QCOMPARE(parse({QStringLiteral("untag"), QStringLiteral("--query"), QStringLiteral("x")}).error, QStringLiteral("untag needs at least one tag name"));
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral(" "), QStringLiteral("--paths"), QStringLiteral("a.jpg")}).error, QStringLiteral("a tag name must not be blank"));
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v")}).error, QStringLiteral("tag needs --paths <path>... or --query <query>"));
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("a.jpg")}).error,          // a forgotten --paths fails safe
+             QStringLiteral("tag needs --paths <path>... or --query <query>"));
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("--query"), QStringLiteral("x")}).error,
+             QStringLiteral("tag takes --paths or --query, not both"));
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths")}).error, QStringLiteral("Option --paths needs a value"));
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("--folder"), QStringLiteral("/x")}).error,
              QStringLiteral("--folder needs --query"));
-    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("v"), QStringLiteral("a.jpg"), QStringLiteral("--strict")}).error,
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("--strict")}).error,
              QStringLiteral("--strict needs --query"));
-    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("v"), QStringLiteral("--query"), QStringLiteral("")}).error,
-             QStringLiteral("--query needs a query"));
-    QVERIFY(parse({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("v"), QStringLiteral("a.jpg"), QStringLiteral("--all-copies")}).error
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--query"), QStringLiteral("")}).error, QStringLiteral("--query needs a query"));
+    QVERIFY(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("--all-copies")}).error
                 .startsWith(QStringLiteral("Unknown option")));
-    QVERIFY(parse({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("v"), QStringLiteral("a.jpg"), QStringLiteral("--count")}).error
+    QVERIFY(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("--count")}).error
                 .startsWith(QStringLiteral("Unknown option")));
     // Other commands do not take the write options.
     QVERIFY(parse({QStringLiteral("query"), QStringLiteral("--dry-run"), QStringLiteral("x")}).error.startsWith(QStringLiteral("Unknown option")));
-    QVERIFY(parse({QStringLiteral("tags"), QStringLiteral("--tag"), QStringLiteral("x")}).error.startsWith(QStringLiteral("Unknown option")));
+    QVERIFY(parse({QStringLiteral("tags"), QStringLiteral("--paths"), QStringLiteral("x")}).error.startsWith(QStringLiteral("Unknown option")));
 }
 ```
 
@@ -442,13 +447,13 @@ In `dispatchRecognisesSubcommandsOnly`, add:
 In `helpAndUsage`, add:
 ```cpp
     QCOMPARE(runRaw({QStringLiteral("tag"), QStringLiteral("--help")}, &out), cli::kExitMatches);
-    QVERIFY(out.contains(QStringLiteral("Usage: omapic tag [options] [<path>...|-]")));
-    QVERIFY(out.contains(QStringLiteral("-t, --tag <name>")));
+    QVERIFY(out.contains(QStringLiteral("Usage: omapic tag [options] <tag>... --paths <path>...|- | --query '<query>'")));
+    QVERIFY(out.contains(QStringLiteral("--paths <path>")));
     QVERIFY(out.contains(QStringLiteral("--dry-run")));
     QVERIFY(out.contains(QStringLiteral("next rescan or restart")));
     QVERIFY(!out.contains(QStringLiteral("--all-copies")));
     QCOMPARE(runRaw({QStringLiteral("untag"), QStringLiteral("--help")}, &out), cli::kExitMatches);
-    QVERIFY(out.contains(QStringLiteral("Usage: omapic untag [options] [<path>...|-]")));
+    QVERIFY(out.contains(QStringLiteral("Usage: omapic untag [options] <tag>... --paths")));
     QVERIFY(cli::usage().contains(QStringLiteral("omapic tag")));
 ```
 
@@ -459,26 +464,27 @@ Expected: compile errors (`Command::Tag`, `o.tags`, …).
 
 - [ ] **Step 3: Implement the parsing**
 
-- `cli.h`: append `Tag, Untag` to `Command`; add the five `Options` fields; add the two synopsis lines to the header comment:
+- `cli.h`: append `Tag, Untag` to `Command`; add the six `Options` fields; add the synopsis lines to the header comment:
   ```
-  //   omapic tag   -t <name>... [-0] [--dry-run] <path>... | -
-  //   omapic tag   -t <name>... [--folder <path>]... [--include-disabled] [--strict] [--dry-run] --query '<query>'
+  //   omapic tag   <tag>... --paths <path>... | - [-0] [--dry-run]
+  //   omapic tag   <tag>... --query '<query>' [--folder <path>]... [--include-disabled] [--strict] [--dry-run]
   //   omapic untag (the same forms)
   ```
   and change `libraryPath`'s comment "Always opened read-only" to "Opened read-only, or read-write by tag and untag".
 - `cli.cpp`: `kCommands` += `{"tag", Command::Tag}, {"untag", Command::Untag}`; `Scope` += `Tag_`, `Untag_`, `Write = Tag_ | Untag_`; `WithLibrary |= Write`. `kOptions`: add `Write` to the scope of `library`, `strict`, `include-disabled`, `folder`, and `0` (help for `0` becomes `"NUL-separated paths instead of one per line (query: the output, for xargs -0; tag, untag: the paths read from -)."`); add
   ```cpp
-  {"tag", 't', true, Write, "name", "A tag to apply (tag) or remove (untag); repeatable."},
-  {"query", 0, true, Write, "query", "Select the photos matching this OQL query instead of naming paths."},
+  {"paths", 0, true, Write, "path", "The photos: this path and every bare word after it (- reads paths from stdin, one per line)."},
+  {"query", 0, true, Write, "query", "The photos: those matching this OQL query, as `omapic query` would list them."},
   {"dry-run", 0, false, Write, "", "List the photos that would change and write nothing."},
   ```
-- `parse`: a local `const bool write = o.command == Command::Tag || o.command == Command::Untag;`. `isShort` becomes `!isLong && (write || queryParts.isEmpty()) && …`. Handlers: `tag` → blank-after-`simplified()` is the `--tag needs a name` error, else `o.tags.append(value)`; `query` → empty is `--query needs a query`, else `o.query = value`; `dry-run` → `o.dryRun = true`; `0` → when `write`, `o.nulInput = true` (and does not count as an output shape), else as today. After the loop, for `write`, before the query-joining code: positionals from `queryParts` go to `o.paths`, a `-` sets `o.readStdin`; then the validations in the order listed under Interfaces; return. `takesQuery` stays false for write commands.
+- `parse`: a local `const bool write = o.command == Command::Tag || o.command == Command::Untag;`. `isShort` becomes `!isLong && (write || queryParts.isEmpty()) && …`. For `write`, non-option words (including literal words after `--`) go to `o.paths` when `o.pathsGiven`, a `-` there setting `o.readStdin`, else to `o.tags`; `queryParts` is not used. Handlers: `paths` → `o.pathsGiven = true` and the value treated as the first path (`-` → `readStdin`); `query` → empty is `--query needs a query`, else `o.query = value`; `dry-run` → `o.dryRun = true`; `0` → when `write`, `o.nulInput = true` (not an output shape), else as today. After the loop, for `write`, run the validations in the order listed under Interfaces and return before the query-joining code. `takesQuery` stays false for write commands.
 - `isHeadless`: add the two.
-- `usage`: synopsis `Usage: omapic tag [options] [<path>...|-]`; overview line `       omapic tag | untag -t <name>... <path>... | -  apply or remove tags`; description:
+- `usage`: synopsis `Usage: omapic tag [options] <tag>... --paths <path>...|- | --query '<query>'`; overview line `       omapic tag | untag <tag>... --paths <path>...  apply or remove tags (or --query)`; description:
   ```
-  Apply each --tag to every selected photo (untag: remove it), exactly as the
-  gallery would: every copy of the same content, tag rules included. Select
-  photos by path, by `-` (paths on stdin), or with --query. Nothing is written
+  Apply every tag named to every selected photo (untag: remove them), exactly as
+  the gallery would: every copy of the same content, tag rules included. The
+  bare words before --paths are the tags; the photos are the words after it
+  (- reads paths from stdin), or the matches of --query. Nothing is written
   unless every path and tag name is valid. The gallery shows the change after
   its next rescan or restart.
   ```
@@ -508,14 +514,14 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 - Test: `tests/tst_cli.cpp`
 
 **Interfaces:**
-- Consumes: Task 1 `applyTagToPhoto` / `removeTagFromPhoto`; Task 2 `openReadWrite`, `beginImmediateTransaction`, `rollbackTransaction`, `isReservedTagName`, `albumIdByDisplayName`, `photoIdByPath`; Task 3 `Options` fields; existing `resolveFolders`, `parseQuery`, `resolveQuery`, `normalizeFolderArg`.
+- Consumes: Task 1 `applyTagToPhoto` / `removeTagFromPhoto`; Task 2 `openReadWrite`, `beginImmediateTransaction`, `rollbackTransaction`, `isReservedTagName`, `albumIdByDisplayName`, `photoIdByPath`; Task 3 `Options` fields (`tags`, `paths`, `pathsGiven`, `readStdin`, `nulInput`, `dryRun`, `query`); existing `resolveFolders`, `parseQuery`, `resolveQuery`, `normalizeFolderArg`.
 - Produces:
   - `int runHeadless(const Options &opts, QTextStream &out, QTextStream &err, QIODevice *in = nullptr);` — `in` is where `-` reads paths; `nullptr` means the process's stdin (a `QFile` opened on `stdin`).
   - `int openLibrary(Database &db, const Options &opts, QTextStream &err, bool write = false);` (internal) — `write` uses `openReadWrite`; messages unchanged.
   - `int runWrite(const Options &opts, Database &db, QIODevice *in, QTextStream &out, QTextStream &err);` (internal).
 - Behaviour, in order (stop at the first failing stage, nothing written):
-  1. **Names.** For each `-t` value: `Database::isReservedTagName` → `omapic: '<name>' is reserved`; `db.albumIdByDisplayName(name) >= 0` → `omapic: '<name>' is an album; albums have their own commands`; for `untag`, `db.resolveTagName(name) < 0` → `omapic: no tag named '<name>'`, and `db.isAutoTag(id)` → `omapic: '<name>' is an automatic tag and follows the file`. Every bad name is reported, one line each, then exit 1. Duplicates collapse: existing tags by resolved id, new ones (`tag` only) by `simplified()` name compared case-insensitively; first occurrence keeps its position.
-  2. **Photos.** `--query`: `resolveFolders` (exit 2 on error) → `parseQuery` (exit 2) → `resolveQuery` with `opts` (so `--include-disabled`, `--strict`, and the missing-from-disk note behave as for `query`; sort is the default name order); none → `omapic: no photos match`, exit 1. Paths: `opts.paths` plus, when `readStdin`, `in` read to the end and split on `'\n'` (or `'\0'` with `nulInput`), each entry `trimmed()` of a trailing `'\r'` and dropped when empty; nothing at all → `omapic: no paths given`, exit 1. Each path: `QFileInfo(arg).isDir()` → `omapic: <path> is a directory; use --query with --folder to select photos under it`; else `db.photoIdByPath(normalizeFolderArg(arg))`; else canonical fallback: `QFileInfo(arg).canonicalFilePath()`, matched against a lazily built map of canonical stored paths (from `db.allPhotoRefs()`, computed once on the first miss); none → `omapic: <path> is not in the library`. Every bad path reported (path as typed), then exit 1. The same photo id twice collapses to one, first position kept.
+  1. **Names.** For each word in `opts.tags`: `Database::isReservedTagName` → `omapic: '<name>' is reserved`; `db.albumIdByDisplayName(name) >= 0` → `omapic: '<name>' is an album; albums have their own commands`; for `untag`, `db.resolveTagName(name) < 0` → `omapic: no tag named '<name>'`, and `db.isAutoTag(id)` → `omapic: '<name>' is an automatic tag and follows the file`. Every bad name is reported, one line each, then exit 1. Duplicates collapse: existing tags by resolved id, new ones (`tag` only) by `simplified()` name compared case-insensitively; first occurrence keeps its position.
+  2. **Photos.** `--query` (`!opts.pathsGiven`): `resolveFolders` (exit 2 on error) → `parseQuery` (exit 2) → `resolveQuery` with `opts` (so `--include-disabled`, `--strict`, and the missing-from-disk note behave as for `query`; sort is the default name order); none → `omapic: no photos match`, exit 1. Paths: `opts.paths` plus, when `readStdin`, `in` read to the end and split on `'\n'` (or `'\0'` with `nulInput`), each entry `trimmed()` of a trailing `'\r'` and dropped when empty; nothing at all → `omapic: no paths given`, exit 1. Each path: `QFileInfo(arg).isDir()` → `omapic: <path> is a directory; use --query with --folder to select photos under it`; else `db.photoIdByPath(normalizeFolderArg(arg))`; else canonical fallback: `QFileInfo(arg).canonicalFilePath()`, matched against a lazily built map of canonical stored paths (from `db.allPhotoRefs()`, computed once on the first miss); none → `omapic: <path> is not in the library`. Every bad path reported (path as typed), then exit 1. The same photo id twice collapses to one, first position kept.
   3. **Dry run.** Print each selected photo's stored path, one per line, exit 0.
   4. **Write.** `db.beginImmediateTransaction()` fails → `omapic: could not write to the library at <libraryPath>: <lastError>`, exit 3. `tag`: ids = `db.ensureTag(name)` per deduped name (a -1 here is impossible after stage 1, but rolls back with the reserved message, exit 1); then `applyTagToPhoto(pid, tagId)` for every photo × tag. `untag`: `removeTagFromPhoto` likewise. `commitTransaction()` fails → `rollbackTransaction()`, the same `could not write` message, exit 3.
   5. **Summary** on stdout, names via `db.tagName(id)` in the deduped order, quoted with `'…'`, joined by `, `; count is distinct photos, `1 photo` singular:
@@ -546,7 +552,7 @@ void TestCli::tagByPaths()
     seedLibrary();
     QString out, err;
     // Absolute paths; a.jpg's byte-identical copy sub/c.jpg is tagged too.
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("vacation"),
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("vacation"), QStringLiteral("--paths"),
                   path(QStringLiteral("on/b.jpg")), path(QStringLiteral("on/a.jpg"))}, &out, &err), cli::kExitMatches);
     QCOMPARE(out, QStringLiteral("Tagged 2 photos with 'vacation'\n"));
     QVERIFY2(err.isEmpty(), qPrintable(err));
@@ -561,7 +567,7 @@ void TestCli::tagByPaths()
     // folder is tagged when named explicitly.
     const QString cwd = QDir::currentPath();
     QVERIFY(QDir::setCurrent(m_dir->path()));
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("vacation"), QStringLiteral("-t"), QStringLiteral("two"),
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("vacation"), QStringLiteral("two"), QStringLiteral("--paths"),
                   QStringLiteral("on/a.jpg"), QStringLiteral("./on/a.jpg"), QStringLiteral("on/sub/c.jpg"), QStringLiteral("off/e.jpg")}, &out, &err),
              cli::kExitMatches);
     QVERIFY(QDir::setCurrent(cwd));
@@ -569,7 +575,7 @@ void TestCli::tagByPaths()
     QVERIFY(tagsOf(QStringLiteral("off/e.jpg")).contains(QStringLiteral("two")));
     QVERIFY(tagsOf(QStringLiteral("on/a.jpg")).contains(QStringLiteral("two")));
     // One photo: singular.
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("solo"), path(QStringLiteral("on/d.jpg"))}, &out), cli::kExitMatches);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("solo"), QStringLiteral("--paths"), path(QStringLiteral("on/d.jpg"))}, &out), cli::kExitMatches);
     QCOMPARE(out, QStringLiteral("Tagged 1 photo with 'solo'\n"));
 }
 
@@ -578,9 +584,8 @@ void TestCli::tagNamesResolveAndDedupe()
     seedLibrary();
     QString out, err;
     // An alias resolves to its tag; case folds; both collapse to one 'beach'.
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("seaside"), QStringLiteral("-t"), QStringLiteral("Beach"),
-                  QStringLiteral("-t"), QStringLiteral("beach"), QStringLiteral("-t"), QStringLiteral("New One"), QStringLiteral("-t"), QStringLiteral("new  one"),
-                  path(QStringLiteral("on/d.jpg"))}, &out, &err), cli::kExitMatches);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("seaside"), QStringLiteral("Beach"), QStringLiteral("beach"),
+                  QStringLiteral("New One"), QStringLiteral("new  one"), QStringLiteral("--paths"), path(QStringLiteral("on/d.jpg"))}, &out, &err), cli::kExitMatches);
     QCOMPARE(out, QStringLiteral("Tagged 1 photo with 'beach', 'New One'\n"));
     QVERIFY(tagsOf(QStringLiteral("on/d.jpg")).contains(QStringLiteral("beach")));
     QVERIFY(tagsOf(QStringLiteral("on/d.jpg")).contains(QStringLiteral("New One")));
@@ -592,7 +597,7 @@ void TestCli::tagNamesResolveAndDedupe()
         db.addImplication(m_sunset, m_people);
     }
     QSqlDatabase::removeDatabase(QStringLiteral("imply"));
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("sunset"), path(QStringLiteral("on/a.jpg"))}, &out), cli::kExitMatches);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("sunset"), QStringLiteral("--paths"), path(QStringLiteral("on/a.jpg"))}, &out), cli::kExitMatches);
     QVERIFY(tagsOf(QStringLiteral("on/a.jpg")).contains(QStringLiteral("people")));
     QVERIFY(tagsOf(QStringLiteral("on/sub/c.jpg")).contains(QStringLiteral("people")));
     QVERIFY(archived(QStringLiteral("ha"), QStringLiteral("people")));
@@ -604,27 +609,26 @@ void TestCli::tagRefusesBadNames()
     QString out, err;
     const QString b = path(QStringLiteral("on/b.jpg"));
     for (const QString &reserved : {QStringLiteral("_auto:x"), QStringLiteral("_album:x"), QStringLiteral("_system:x")}) {
-        QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), reserved, b}, &out, &err), cli::kExitNoMatches);
+        QCOMPARE(run({QStringLiteral("tag"), reserved, QStringLiteral("--paths"), b}, &out, &err), cli::kExitNoMatches);
         QVERIFY2(err.contains(QStringLiteral("omapic: '%1' is reserved\n").arg(reserved)), qPrintable(err));
         QVERIFY(out.isEmpty());
     }
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("Trip"), b}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("Trip"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitNoMatches);
     QCOMPARE(err, QStringLiteral("omapic: 'Trip' is an album; albums have their own commands\n"));
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("favorites"), b}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("favorites"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitNoMatches);
     QVERIFY(err.contains(QStringLiteral("'favorites' is an album")));
-    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("-t"), QStringLiteral("Trip"), b}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("Trip"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitNoMatches);
     QVERIFY(err.contains(QStringLiteral("'Trip' is an album")));
     // One bad name among good ones: every bad one reported, nothing written.
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("good"), QStringLiteral("-t"), QStringLiteral("Trip"),
-                  QStringLiteral("-t"), QStringLiteral("_auto:z"), b}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("good"), QStringLiteral("Trip"), QStringLiteral("_auto:z"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitNoMatches);
     QVERIFY(err.contains(QStringLiteral("'Trip' is an album")));
     QVERIFY(err.contains(QStringLiteral("'_auto:z' is reserved")));
     QVERIFY(!tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("good")));
     QCOMPARE(run({QStringLiteral("query"), QStringLiteral("good")}, &out, &err), cli::kExitUsage); // the tag was never created
     // untag: the tag must exist and not be automatic.
-    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("-t"), QStringLiteral("nosuch"), b}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("nosuch"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitNoMatches);
     QCOMPARE(err, QStringLiteral("omapic: no tag named 'nosuch'\n"));
-    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("-t"), QStringLiteral("seaside"), b}, &out, &err), cli::kExitMatches); // alias resolves
+    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("seaside"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitMatches); // alias resolves
     QVERIFY(!tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("beach")));
 }
 
@@ -633,7 +637,7 @@ void TestCli::tagUnknownPathWritesNothing()
     seedLibrary();
     QString out, err;
     const QString b = path(QStringLiteral("on/b.jpg"));
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("x"), b, QStringLiteral("nope.jpg"),
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--paths"), b, QStringLiteral("nope.jpg"),
                   path(QStringLiteral("on"))}, &out, &err), cli::kExitNoMatches);
     QVERIFY(err.contains(QStringLiteral("omapic: nope.jpg is not in the library\n")));
     QVERIFY(err.contains(QStringLiteral("omapic: %1 is a directory; use --query with --folder to select photos under it\n").arg(path(QStringLiteral("on")))));
@@ -641,10 +645,10 @@ void TestCli::tagUnknownPathWritesNothing()
     QVERIFY(!tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("x")));
     // A file on disk that the library does not know is still "not in the library".
     touch(path(QStringLiteral("on/new.jpg")));
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("x"), path(QStringLiteral("on/new.jpg"))}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--paths"), path(QStringLiteral("on/new.jpg"))}, &out, &err), cli::kExitNoMatches);
     QVERIFY(err.contains(QStringLiteral("is not in the library")));
     // A photo whose file is missing from disk can still be tagged by path.
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("x"), path(QStringLiteral("on/gone.jpg"))}, &out, &err), cli::kExitMatches);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--paths"), path(QStringLiteral("on/gone.jpg"))}, &out, &err), cli::kExitMatches);
     QVERIFY(tagsOf(QStringLiteral("on/gone.jpg")).contains(QStringLiteral("x")));
 }
 
@@ -655,12 +659,12 @@ void TestCli::tagSymlinkedPathResolves()
     const QString link = path(QStringLiteral("link"));
     if (!QFile::link(path(QStringLiteral("on")), link))
         QSKIP("cannot create a symlink here");
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("x"), link + QStringLiteral("/b.jpg")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--paths"), link + QStringLiteral("/b.jpg")}, &out, &err), cli::kExitMatches);
     QCOMPARE(out, QStringLiteral("Tagged 1 photo with 'x'\n"));
     QVERIFY(tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("x")));
     // A symlink to the file itself.
     QVERIFY(QFile::link(path(QStringLiteral("on/d.jpg")), path(QStringLiteral("dlink.jpg"))));
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("y"), path(QStringLiteral("dlink.jpg"))}, &out, &err), cli::kExitMatches);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("y"), QStringLiteral("--paths"), path(QStringLiteral("dlink.jpg"))}, &out, &err), cli::kExitMatches);
     QVERIFY(tagsOf(QStringLiteral("on/d.jpg")).contains(QStringLiteral("y")));
 }
 
@@ -671,7 +675,7 @@ void TestCli::tagFromStdin()
     QByteArray text = (path(QStringLiteral("on/b.jpg")) + QStringLiteral("\n\n") + path(QStringLiteral("on/d.jpg")) + QStringLiteral("\r\n")).toUtf8();
     QBuffer in(&text);
     QVERIFY(in.open(QIODevice::ReadOnly));
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("piped"), QStringLiteral("-")}, &out, &err, &in), cli::kExitMatches);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("piped"), QStringLiteral("--paths"), QStringLiteral("-")}, &out, &err, &in), cli::kExitMatches);
     QCOMPARE(out, QStringLiteral("Tagged 2 photos with 'piped'\n"));
     QVERIFY2(err.isEmpty(), qPrintable(err));
     QVERIFY(tagsOf(QStringLiteral("on/d.jpg")).contains(QStringLiteral("piped")));
@@ -679,19 +683,19 @@ void TestCli::tagFromStdin()
     QByteArray nul = path(QStringLiteral("on/a.jpg")).toUtf8() + '\0' + path(QStringLiteral("on/b.jpg")).toUtf8() + '\0';
     QBuffer in0(&nul);
     QVERIFY(in0.open(QIODevice::ReadOnly));
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("nul"), QStringLiteral("-"), QStringLiteral("-0")}, &out, &err, &in0), cli::kExitMatches);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("nul"), QStringLiteral("--paths"), QStringLiteral("-"), QStringLiteral("-0")}, &out, &err, &in0), cli::kExitMatches);
     QCOMPARE(out, QStringLiteral("Tagged 2 photos with 'nul'\n"));
     // A path from stdin may be mixed with arguments.
     QByteArray one = path(QStringLiteral("on/d.jpg")).toUtf8() + '\n';
     QBuffer in1(&one);
     QVERIFY(in1.open(QIODevice::ReadOnly));
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("mix"), path(QStringLiteral("on/b.jpg")), QStringLiteral("-")}, &out, &err, &in1), cli::kExitMatches);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("mix"), QStringLiteral("--paths"), path(QStringLiteral("on/b.jpg")), QStringLiteral("-")}, &out, &err, &in1), cli::kExitMatches);
     QCOMPARE(out, QStringLiteral("Tagged 2 photos with 'mix'\n"));
     // Nothing on stdin.
     QByteArray empty;
     QBuffer inEmpty(&empty);
     QVERIFY(inEmpty.open(QIODevice::ReadOnly));
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("none"), QStringLiteral("-")}, &out, &err, &inEmpty), cli::kExitNoMatches);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("none"), QStringLiteral("--paths"), QStringLiteral("-")}, &out, &err, &inEmpty), cli::kExitNoMatches);
     QCOMPARE(err, QStringLiteral("omapic: no paths given\n"));
 }
 
@@ -700,33 +704,33 @@ void TestCli::tagByQuery()
     seedLibrary();
     QString out, err;
     // query's default scope: b (sunset) only.
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("golden"), QStringLiteral("--query"), QStringLiteral("sunset")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("golden"), QStringLiteral("--query"), QStringLiteral("sunset")}, &out, &err), cli::kExitMatches);
     QCOMPARE(out, QStringLiteral("Tagged 1 photo with 'golden'\n"));
     QVERIFY(tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("golden")));
     // beach in the default scope: a and b (c collapses as a copy but is tagged
     // through the content; gone.jpg is missing from disk and skipped; e is
     // under a disabled folder).
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("shore"), QStringLiteral("--query"), QStringLiteral("beach")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("shore"), QStringLiteral("--query"), QStringLiteral("beach")}, &out, &err), cli::kExitMatches);
     QCOMPARE(out, QStringLiteral("Tagged 2 photos with 'shore'\n"));
     QVERIFY(err.contains(QStringLiteral("1 matching file is missing from disk")));
     QVERIFY(tagsOf(QStringLiteral("on/sub/c.jpg")).contains(QStringLiteral("shore")));
     QVERIFY(!tagsOf(QStringLiteral("off/e.jpg")).contains(QStringLiteral("shore")));
     QVERIFY(!tagsOf(QStringLiteral("on/gone.jpg")).contains(QStringLiteral("shore")));
     // --folder reaches a disabled root; --include-disabled widens the default.
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("offbeach"), QStringLiteral("--query"), QStringLiteral("beach"),
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("offbeach"), QStringLiteral("--query"), QStringLiteral("beach"),
                   QStringLiteral("--folder"), path(QStringLiteral("off"))}, &out, &err), cli::kExitMatches);
     QCOMPARE(out, QStringLiteral("Tagged 1 photo with 'offbeach'\n"));
     QVERIFY(tagsOf(QStringLiteral("off/e.jpg")).contains(QStringLiteral("offbeach")));
-    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("-t"), QStringLiteral("beach"), QStringLiteral("--query"), QStringLiteral("beach"),
+    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("beach"), QStringLiteral("--query"), QStringLiteral("beach"),
                   QStringLiteral("--include-disabled")}, &out, &err), cli::kExitMatches);
     QCOMPARE(out, QStringLiteral("Removed 'beach' from 3 photos\n"));
     QVERIFY(!tagsOf(QStringLiteral("off/e.jpg")).contains(QStringLiteral("beach")));
     // No match: nothing written, exit 1. A bad query or folder: exit 2.
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("never"), QStringLiteral("--query"), QStringLiteral("people sunset")}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("never"), QStringLiteral("--query"), QStringLiteral("people sunset")}, &out, &err), cli::kExitNoMatches);
     QCOMPARE(err, QStringLiteral("omapic: no photos match\n"));
     QCOMPARE(run({QStringLiteral("query"), QStringLiteral("never")}, &out, &err), cli::kExitUsage); // never created
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("x"), QStringLiteral("--query"), QStringLiteral("(beach")}, &out, &err), cli::kExitUsage);
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("x"), QStringLiteral("--query"), QStringLiteral("beach"),
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--query"), QStringLiteral("(beach")}, &out, &err), cli::kExitUsage);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--query"), QStringLiteral("beach"),
                   QStringLiteral("--folder"), path(QStringLiteral("elsewhere"))}, &out, &err), cli::kExitUsage);
     QVERIFY(err.contains(QStringLiteral("is not a library folder")));
 }
@@ -735,17 +739,17 @@ void TestCli::tagDryRun()
 {
     seedLibrary();
     QString out, err;
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("planned"), QStringLiteral("--query"), QStringLiteral("beach"), QStringLiteral("--dry-run")}, &out, &err),
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("planned"), QStringLiteral("--query"), QStringLiteral("beach"), QStringLiteral("--dry-run")}, &out, &err),
              cli::kExitMatches);
     QCOMPARE(out, path(QStringLiteral("on/a.jpg")) + QLatin1Char('\n') + path(QStringLiteral("on/b.jpg")) + QLatin1Char('\n'));
     QVERIFY(!tagsOf(QStringLiteral("on/a.jpg")).contains(QStringLiteral("planned")));
     QCOMPARE(run({QStringLiteral("query"), QStringLiteral("planned")}, &out, &err), cli::kExitUsage); // not created
     // Dry run validates like the real thing.
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("Trip"), path(QStringLiteral("on/b.jpg")), QStringLiteral("--dry-run")}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("Trip"), QStringLiteral("--paths"), path(QStringLiteral("on/b.jpg")), QStringLiteral("--dry-run")}, &out, &err), cli::kExitNoMatches);
     QVERIFY(err.contains(QStringLiteral("is an album")));
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("x"), QStringLiteral("nope.jpg"), QStringLiteral("--dry-run")}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--paths"), QStringLiteral("nope.jpg"), QStringLiteral("--dry-run")}, &out, &err), cli::kExitNoMatches);
     QVERIFY(err.contains(QStringLiteral("is not in the library")));
-    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("-t"), QStringLiteral("beach"), path(QStringLiteral("on/b.jpg")), QStringLiteral("--dry-run")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("beach"), QStringLiteral("--paths"), path(QStringLiteral("on/b.jpg")), QStringLiteral("--dry-run")}, &out, &err), cli::kExitMatches);
     QCOMPARE(out, path(QStringLiteral("on/b.jpg")) + QLatin1Char('\n'));
     QVERIFY(tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("beach")));
 }
@@ -754,14 +758,14 @@ void TestCli::untagByPaths()
 {
     seedLibrary();
     QString out, err;
-    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("-t"), QStringLiteral("beach"), path(QStringLiteral("on/a.jpg"))}, &out, &err), cli::kExitMatches);
+    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("beach"), QStringLiteral("--paths"), path(QStringLiteral("on/a.jpg"))}, &out, &err), cli::kExitMatches);
     QCOMPARE(out, QStringLiteral("Removed 'beach' from 1 photo\n"));
     QVERIFY(!tagsOf(QStringLiteral("on/a.jpg")).contains(QStringLiteral("beach")));
     QVERIFY(!tagsOf(QStringLiteral("on/sub/c.jpg")).contains(QStringLiteral("beach"))); // the copy too
     QVERIFY(!archived(QStringLiteral("ha"), QStringLiteral("beach")));
     QVERIFY(tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("beach")));         // others untouched
     // Removing a tag the photo lacks is fine and still counts the photo.
-    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("-t"), QStringLiteral("beach"), QStringLiteral("-t"), QStringLiteral("sunset"),
+    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("beach"), QStringLiteral("sunset"), QStringLiteral("--paths"),
                   path(QStringLiteral("on/a.jpg")), path(QStringLiteral("on/b.jpg"))}, &out, &err), cli::kExitMatches);
     QCOMPARE(out, QStringLiteral("Removed 'beach', 'sunset' from 2 photos\n"));
     QVERIFY(tagsOf(QStringLiteral("on/b.jpg")).isEmpty());
@@ -771,7 +775,7 @@ void TestCli::tagRefusesUnopenableLibrary()
 {
     QString out, err;
     const QString b = path(QStringLiteral("on/b.jpg"));
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("x"), b}, &out, &err), cli::kExitLibrary);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitLibrary);
     QVERIFY(err.contains(QStringLiteral("no library exists at")));
     QVERIFY(!QFile::exists(dbPath())); // never created
     seedLibrary();
@@ -784,7 +788,7 @@ void TestCli::tagRefusesUnopenableLibrary()
         db.close();
     }
     QSqlDatabase::removeDatabase(QStringLiteral("rewind_w"));
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("x"), b}, &out, &err), cli::kExitLibrary);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitLibrary);
     QVERIFY(err.contains(QStringLiteral("needs upgrading")));
 }
 
@@ -798,7 +802,7 @@ void TestCli::tagFailsWhileAnotherWriterHoldsTheLock()
     QSqlQuery hold(holder);
     QVERIFY(hold.exec(QStringLiteral("BEGIN IMMEDIATE")));
     QString out, err;
-    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("x"), path(QStringLiteral("on/b.jpg"))}, &out, &err), cli::kExitLibrary);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--paths"), path(QStringLiteral("on/b.jpg"))}, &out, &err), cli::kExitLibrary);
     QVERIFY2(err.startsWith(QStringLiteral("omapic: could not write to the library at ") + dbPath()), qPrintable(err));
     QVERIFY(out.isEmpty());
     QVERIFY(hold.exec(QStringLiteral("ROLLBACK")));
@@ -831,7 +835,7 @@ Expected: all PASS; `100% tests passed`.
 
 ```bash
 cp ~/.local/share/omapic/library.db /tmp/claude-1000/s/790650200371/scratchpad/lib.db
-build/omapic tag -t cli-smoke --query 'is:photo' --library /tmp/claude-1000/s/790650200371/scratchpad/lib.db --dry-run | head -3
+build/omapic tag cli-smoke --query 'is:photo' --library /tmp/claude-1000/s/790650200371/scratchpad/lib.db --dry-run | head -3
 build/omapic query --count cli-smoke --library /tmp/claude-1000/s/790650200371/scratchpad/lib.db
 ```
 Expected: three paths, then a parse error for the unknown tag (exit 2): the dry run created nothing.
@@ -850,36 +854,37 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 ### Task 5: Shell completion for `tag` and `untag`
 
 **Files:**
-- Modify: `src/clicompletion.cpp` (`kSubcommands` line 29; helpers after `takesFolder` line 63; zsh `zshOptionSpecs`/`zshScript` lines 205-258; bash `kBash` dispatch lines 430-455 and `bashScript` lines 460-490; fish `fishScript` lines 620-660)
+- Modify: `src/clicompletion.cpp` (`kSubcommands` line 29; helpers after `takesFolder` line 63; zsh `kZsh` after `_omapic_query_word` and `zshScript` lines 240-258; bash `kBash` dispatch lines 430-455 and `bashScript` lines 460-490; fish `kFish` conditions near `__omapic_query_sub` and `fishScript` lines 620-660)
 - Test: `tests/tst_cli.cpp`
 
 **Interfaces:**
-- Consumes: Task 3's `optionsFor(Command::Tag)` / `Untag` (the `tag`, `query`, `dry-run` options).
+- Consumes: Task 3's `optionsFor(Command::Tag)` / `Untag` (the `paths`, `query`, `dry-run` options).
 - Produces: scripts where
   - `tag` and `untag` are subcommands (`{Command::Tag, "tag", "Apply tags to photos"}`, `{Command::Untag, "untag", "Remove tags from photos"}`);
-  - the value of `-t` / `--tag` / `--tag=` completes tag names (`_omapic_names tags` in zsh, `_omapic_names tags ''` in bash, `__omapic_names tags` in fish);
+  - a bare word on a write command completes tag names until `--paths` (or `--paths=…`) appears earlier on the line, and files from then on: zsh `_omapic_tag_or_path` (`_omapic_names tags` / `_files`), bash `_omapic_tag_or_path` (`_omapic_names tags ''` / `compopt -o default`), fish a condition `__omapic_before_paths` on `(__omapic_names tags)` with ordinary file completion otherwise;
+  - the value of `--paths` completes files (`takesPath` gains `paths`);
   - the value of `--query` completes one query word (`_omapic_query_word` / `__omapic_query_words`);
-  - positionals complete files (zsh `_files`, bash `compopt -o default`, fish: no `-f` line for these commands);
-  - `-t` and `--folder` are repeatable in zsh (`*` prefix).
-- Internal helpers: `bool takesTagName(const OptionInfo &o)` (`o.name == "tag"`), `bool takesQueryText(const OptionInfo &o)` (`o.name == "query"`), `bool isWrite(Command c)`.
+  - `--folder` is repeatable in zsh as today.
+- Internal helpers: `bool takesQueryText(const OptionInfo &o)` (`o.name == "query"`), `bool isWrite(Command c)`.
 
 - [ ] **Step 1: Write the failing tests**
 
-Extend `completionCommand`'s word list with `QStringLiteral("tag"), QStringLiteral("untag"), QStringLiteral("dry-run")`, and after the loop add:
+Extend `completionCommand`'s word list with `QStringLiteral("tag"), QStringLiteral("untag"), QStringLiteral("dry-run"), QStringLiteral("paths")`, and after the loop add:
 ```cpp
     const QString zsh = cli::completionScript(QStringLiteral("zsh"));
-    QVERIFY(zsh.contains(QStringLiteral("{-t+,--tag=}")));
-    QVERIFY(zsh.contains(QStringLiteral("_omapic_tag_names")));
+    QVERIFY(zsh.contains(QStringLiteral("_omapic_tag_or_path")));
+    QVERIFY(zsh.contains(QStringLiteral("'--paths=[")));
     QVERIFY(zsh.contains(QStringLiteral("--query=[")));
     const QString fish = cli::completionScript(QStringLiteral("fish"));
-    QVERIFY(fish.contains(QStringLiteral("-s t -l tag -x -a '(__omapic_names tags)'")));
+    QVERIFY(fish.contains(QStringLiteral("-l paths -r -F")));
     QVERIFY(fish.contains(QStringLiteral("-l query -x -a '(__omapic_query_words)'")));
+    QVERIFY(fish.contains(QStringLiteral("__omapic_before_paths")));
     QVERIFY(!fish.contains(QStringLiteral("'__omapic_sub tag' -f\n")));
 ```
 
-New slot `completionBashTagValues`:
+New slot `completionBashTagWords`:
 ```cpp
-void TestCli::completionBashTagValues()
+void TestCli::completionBashTagWords()
 {
     QString why;
     const QString file = bashCompletionFile(&why);
@@ -889,41 +894,74 @@ void TestCli::completionBashTagValues()
     auto complete = [&](const QStringList &words) { return completeBash(file, words); };
     QVERIFY(complete({QStringLiteral("omapic"), QStringLiteral("ta")}).contains(QStringLiteral("tag")));
     QVERIFY(complete({QStringLiteral("omapic"), QStringLiteral("un")}).contains(QStringLiteral("untag")));
-    // Tag names after -t, --tag and --tag=; for untag too.
-    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("sun")}), QStringList{QStringLiteral("sunset")});
-    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("--tag"), QStringLiteral("sun")}), QStringList{QStringLiteral("sunset")});
-    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("--tag"), QStringLiteral("="), QStringLiteral("sun")}), QStringList{QStringLiteral("sunset")});
-    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("untag"), QStringLiteral("-t"), QStringLiteral("peo")}), QStringList{QStringLiteral("people")});
-    // A second -t after the first still completes names.
-    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("beach"), QStringLiteral("-t"), QStringLiteral("sun")}),
-             QStringList{QStringLiteral("sunset")});
+    // Bare words before --paths are tag names, for both commands, however many.
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("sun")}), QStringList{QStringLiteral("sunset")});
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("beach"), QStringLiteral("sun")}), QStringList{QStringLiteral("sunset")});
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("untag"), QStringLiteral("peo")}), QStringList{QStringLiteral("people")});
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("--dry-run"), QStringLiteral("sun")}), QStringList{QStringLiteral("sunset")});
+    // From --paths on, words are files: no names offered (readline's default completion takes over).
+    QVERIFY(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("beach"), QStringLiteral("--paths"), QStringLiteral("sun")}).isEmpty());
+    QVERIFY(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("beach"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("sun")}).isEmpty());
+    QVERIFY(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("beach"), QStringLiteral("--paths"), QStringLiteral("="), QStringLiteral("sun")}).isEmpty());
     // --query completes a query word; --folder the folders.
-    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("x"), QStringLiteral("--query"), QStringLiteral("is:po")}),
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--query"), QStringLiteral("is:po")}),
              QStringList{QStringLiteral("is:portrait")});
-    QVERIFY(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("--folder"), m_dir->path() + QStringLiteral("/o")}).contains(path(QStringLiteral("on"))));
+    QVERIFY(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--folder"), m_dir->path() + QStringLiteral("/o")}).contains(path(QStringLiteral("on"))));
     // The options: the write set, not query's output shapes.
     const QStringList opts = complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("--")});
-    for (const QString &o : {QStringLiteral("--tag"), QStringLiteral("--query"), QStringLiteral("--dry-run"), QStringLiteral("--folder"),
+    for (const QString &o : {QStringLiteral("--paths"), QStringLiteral("--query"), QStringLiteral("--dry-run"), QStringLiteral("--folder"),
                              QStringLiteral("--include-disabled"), QStringLiteral("--strict"), QStringLiteral("--library"), QStringLiteral("-0")})
         QVERIFY2(opts.contains(o), qPrintable(o));
     QVERIFY(!opts.contains(QStringLiteral("--count")));
     QVERIFY(!opts.contains(QStringLiteral("--all-copies")));
-    // A positional is a file: no names offered (readline's default completion takes over).
-    QVERIFY(complete({QStringLiteral("omapic"), QStringLiteral("tag"), QStringLiteral("-t"), QStringLiteral("x"), QStringLiteral("sun")}).isEmpty());
 }
 ```
 
 - [ ] **Step 2: Run them to verify they fail**
 
-Run: `cmake --build build 2>&1 | tail -1 && build/tests/tst_cli completionCommand completionBashTagValues`
-Expected: `completionCommand` FAILS (`zsh lacks tag`); `completionBashTagValues` FAILS at the first `-t` assertion (empty reply) or QSKIPs if the binary is not beside the tests (then run the suite via ctest, which builds it).
+Run: `cmake --build build 2>&1 | tail -1 && build/tests/tst_cli completionCommand completionBashTagWords`
+Expected: `completionCommand` FAILS (`zsh lacks tag`); `completionBashTagWords` FAILS at the first bare-word assertion (empty reply) or QSKIPs if the binary is not beside the tests (then run the suite via ctest, which builds it).
 
 - [ ] **Step 3: Implement**
 
-- `kSubcommands`: append the two rows.
-- zsh: add `_omapic_tag_names() { _omapic_names tags; }` to `kZsh` after `_omapic_query_word`. In `zshOptionSpecs`, for an option with a value and a short name: `'*'{-t+,--tag=}'[help]:name:_omapic_tag_names'` (the `*` only for repeatable: `tag`, `folder`); `--query=` → action `_omapic_query_word`. In `zshScript`, write-command positional: `'*:photo:_files'`.
-- bash: in `bashScript`, for `takesTagName` emit two `@VALUES@` lines, `tag:-t)` and `tag:--tag)`, both `_omapic_names tags ''`; for `takesQueryText` → `_omapic_query_word`; also list `-t` beside `--tag` in the `@OPTIONS@` longs (as `-h` is for help). In `kBash`'s final `case $sub in`, add `tag|untag) compopt -o default ;;`.
-- fish: `takesTagName` → ` -x -a '(__omapic_names tags)'`; `takesQueryText` → ` -x -a '(__omapic_query_words)'`; skip the `-f` line for write commands.
+- `kSubcommands`: append the two rows. `takesPath` returns true for `paths` as well as `library`.
+- zsh: add to `kZsh` after `_omapic_query_word`:
+  ```zsh
+  # A bare word of tag/untag: a tag name until --paths has appeared, a file after.
+  _omapic_tag_or_path() {
+    local i
+    for (( i = 1; i < CURRENT; i++ )); do
+      [[ ${words[i]} == --paths(|=*) ]] && { _files; return; }
+    done
+    _omapic_names tags
+  }
+  ```
+  In `zshOptionSpecs`, `--query=` gets the action `_omapic_query_word`; `--paths=` gets `_files` through `takesPath`. In `zshScript`, the write commands' positional is `'*: :_omapic_tag_or_path'`.
+- bash: add to `kBash` after `_omapic_query_word`:
+  ```bash
+  # A bare word of tag/untag: a tag name until --paths has appeared, a file after.
+  _omapic_tag_or_path() {
+    local i
+    for (( i = 2; i < COMP_CWORD; i++ )); do
+      [[ ${COMP_WORDS[i]} == --paths ]] && { compopt -o default; return; }
+    done
+    _omapic_names tags ''
+  }
+  ```
+  In `kBash`'s final `case $sub in`, add `tag|untag) _omapic_tag_or_path ;;`. In `bashScript`, `takesQueryText` → `_omapic_query_word`; `--paths` falls under `takesPath` → `compopt -o default`.
+- fish: add to `kFish` beside `__omapic_query_sub`:
+  ```fish
+  # tag/untag, before --paths: bare words are tag names.
+  function __omapic_before_paths
+      set -l tokens (commandline -opc)
+      test (count $tokens) -ge 2; and contains -- "$tokens[2]" tag untag; or return 1
+      for t in $tokens
+          string match -q -- '--paths*' $t; and return 1
+      end
+      return 0
+  end
+  ```
+  and the line `complete -c omapic -n __omapic_before_paths -f -a '(__omapic_names tags)'` after the `__omapic_query_sub` one. In `fishScript`, skip the `-f` line for write commands; `takesQueryText` → ` -x -a '(__omapic_query_words)'`; `--paths` gets ` -r -F` through `takesPath`.
 
 - [ ] **Step 4: Run the tests, then the suite**
 
@@ -952,9 +990,9 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 In the example block, after the `omapic folders --counts` line, add:
 ```sh
-omapic tag -t vacation -t 'summer trip' IMG_0012.jpg   # apply tags to photos (untag removes them)
-omapic tag -t july --query 'camera:x100 taken:2024'    # ...to a query's matches
-omapic query 'is:untagged' | omapic tag -t triage -     # ...to paths on stdin (-0 for NUL-separated)
+omapic tag vacation 'summer trip' --paths IMG_0012.jpg  # apply tags to photos (untag removes them)
+omapic tag july --query 'camera:x100 taken:2024'        # ...to a query's matches
+omapic query 'is:untagged' | omapic tag triage --paths - # ...to paths on stdin (-0 for NUL-separated)
 ```
 
 Change "The gallery's library can be queried from a terminal, read-only" to "… from a terminal, and tags applied or removed, …", and "The library is only ever opened read-only" to "The library is opened read-only except by `tag` and `untag`".
@@ -964,14 +1002,15 @@ Add a subsection before `### Shell completion`:
 ```markdown
 ### Writing tags
 
-`omapic tag -t <name>... <photo>...` applies every named tag to every selected
-photo, and `omapic untag` removes them. Tags always travel in `-t` / `--tag`
-(repeat it for several; quote a name with spaces for the shell), so every bare
-word is a photo. Select photos by path, by `-` to read paths from stdin (one
-per line, or NUL-separated with `-0`, as `omapic query -0` prints them), or
-with `--query '<query>'`, which selects exactly what `omapic query` would list
-with the same `--folder`, `--include-disabled` and `--strict`. Paths and
-`--query` are not mixed in one command.
+`omapic tag <tag>... --paths <photo>...` applies every tag named to every
+selected photo, and `omapic untag` removes them. The bare words before
+`--paths` are the tags (quote a name with spaces for the shell); everything
+after `--paths` is a photo. Among the photos, `-` reads paths from stdin, one
+per line, or NUL-separated with `-0`, as `omapic query -0` prints them.
+Instead of `--paths`, `--query '<query>'` selects exactly what `omapic query`
+would list with the same `--folder`, `--include-disabled` and `--strict`.
+Forgetting `--paths` is harmless: the stray filename is read as a tag and the
+command stops for want of photos before creating anything.
 
 The write is what the gallery itself does: it reaches every copy of the same
 content, the tag is remembered for the content so it survives a delete and
@@ -987,11 +1026,11 @@ opened or written (for example another writer held it for more than five
 seconds).
 ```
 
-In the completion paragraph, after "library folders after `--folder` (the roots, then any directory),", add "tag names after `-t` / `--tag`,".
+In the completion paragraph, after "library folders after `--folder` (the roots, then any directory),", add "tag names on `tag` and `untag` until `--paths`, files after it,".
 
 - [ ] **Step 2: Check the rendering**
 
-Run: `grep -n "Writing tags\|omapic tag -t" README.md`
+Run: `grep -n "Writing tags\|omapic tag " README.md`
 Expected: the heading and the three example lines are present once each.
 
 - [ ] **Step 3: Commit**

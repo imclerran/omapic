@@ -17,9 +17,10 @@ script or classifier that produces paths tag them without opening the gallery.
 
 ## Goals
 
-- `omapic tag -t <tag>… <photos>` and `omapic untag -t <tag>… <photos>` apply
-  or remove one or more tags on a set of photos chosen by path (arguments or
-  stdin) or by OQL query. Every given tag is applied to every selected photo.
+- `omapic tag <tag>… --paths <photo>…` and `omapic untag <tag>… --paths
+  <photo>…` apply or remove one or more tags on a set of photos chosen by path
+  (arguments or stdin) or by OQL query (`--query`). Every given tag is applied
+  to every selected photo.
 - A CLI tag write is indistinguishable, in the database, from the same tag
   applied in the gallery: it links every copy of the content, archives the tag
   against the content hash, and applies tag rules (implications), exactly as
@@ -53,7 +54,9 @@ script or classifier that produces paths tag them without opening the gallery.
 - Silently reading stdin when the user named tags but no photos and the
   terminal just sits there.
 - A command line where the reader cannot tell which words are tags and which
-  are photos. Tags always travel in `-t`; bare words are always photos.
+  are photos. Bare words before `--paths` are tags; everything after it is a
+  photo. A forgotten `--paths` fails safe: the stray filename is read as a
+  tag and the command stops for want of photos before creating anything.
 - A loose query tagging the whole library with no way to have seen it coming.
   `--dry-run` exists for this, and `--query` is an explicit flag rather than
   the default meaning of a bare word.
@@ -117,33 +120,38 @@ Where the shared write logic lives:
 ### Command line
 
 ```
-omapic tag   -t <tag>… [<path>…] [-] [-0] [--dry-run] [--library <path>]
-omapic tag   -t <tag>… --query <oql> [--folder <path>]… [--include-disabled] [--strict] [--dry-run] [--library <path>]
-omapic untag -t <tag>… (same forms)
+omapic tag   <tag>… --paths <path>… | - [-0] [--dry-run] [--library <path>]
+omapic tag   <tag>… --query <oql> [--folder <path>]… [--include-disabled] [--strict] [--dry-run] [--library <path>]
+omapic untag <tag>… (same forms)
 ```
 
 ```
-omapic tag -t vacation IMG_0012.jpg IMG_0013.jpg
-omapic tag -t vacation -t 'summer trip' IMG_0012.jpg
-omapic tag -t vacation --query 'camera:x100 taken:2024' --folder ~/Pictures
-omapic query 'camera:x100' | grep 2024-07 | omapic tag -t july -
-omapic untag -t vacation IMG_0012.jpg
+omapic tag vacation --paths IMG_0012.jpg IMG_0013.jpg
+omapic tag vacation 'summer trip' --paths IMG_0012.jpg
+omapic tag vacation --query 'camera:x100 taken:2024' --folder ~/Pictures
+omapic query 'camera:x100' | grep 2024-07 | omapic tag july --paths -
+omapic untag vacation --paths IMG_0012.jpg
 ```
 
-- **Tags.** `-t <name>` / `--tag <name>` / `--tag=<name>` names a tag; it is
-  repeatable and at least one is required (`omapic: --tag is required`,
-  exit 2). The value is taken verbatim, so a name beginning with a dash
-  (`-t -draft`, or a tag literally called `-t`) works; a multi-word name is
-  quoted for the shell, as any argument with a space is. The same tag given
-  twice (after sanitising and alias resolution) counts once. Tags and photos
-  are never positional neighbours: every bare word is a photo.
-- **Path selection.** Positionals are photo paths. A lone `-` reads paths from
+- **Tags.** Every bare word before `--paths` is a tag name; at least one is
+  required (`omapic: tag needs at least one tag name`, exit 2), and a name
+  that is blank after whitespace is simplified is an error
+  (`omapic: a tag name must not be blank`, exit 2). A multi-word name is
+  quoted for the shell, as any argument with a space is. A name beginning
+  with a single dash that is not one of the command's options (`-draft`) is
+  a tag, as the parser already treats such words for `query`; a name
+  beginning with `--` is not reachable from the command line. The same tag
+  given twice (after sanitising and alias resolution) counts once.
+- **Path selection.** `--paths` is the separator: the word after it and every
+  bare word after that are photo paths (options are still recognised among
+  them; `--paths=<path>` is accepted). A lone `-` among them reads paths from
   stdin, one per line; with `-0`, NUL-separated (so
-  `omapic query -0 … | omapic tag -t <tag> - -0` works; plain `query` output
-  pipes into plain `-`). `-0` without `-` is a usage error. Paths may be
-  relative; they are resolved against the current directory. A path that
-  begins with a dash goes after `--`, which the parser already treats as the
-  end of options, or is written `./-x.jpg`.
+  `omapic query -0 … | omapic tag <tag> --paths - -0` works; plain `query`
+  output pipes into plain `-`). `-0` without `-` is a usage error
+  (`omapic: -0 needs --paths -`). Paths may be relative; they are resolved
+  against the current directory. A path that begins with a dash goes after
+  `--`, which ends option parsing (every later word joins whichever side,
+  tags or paths, is current), or is written `./-x.jpg`.
 - **Query selection.** `--query <oql>` selects photos exactly as
   `omapic query <oql>` would with the same `--folder`, `--include-disabled`
   and `--strict` options: same parsing, same scope resolution, same error
@@ -183,7 +191,7 @@ An empty selection from stdin (nothing read) is reported as
 
 ### Resolving the tag names
 
-Every `-t` value is checked before anything is written; one bad name fails the
+Every tag name is checked before anything is written; one bad name fails the
 whole command (first bad name reported, or all of them, builder's choice),
 exit 1, nothing written.
 
@@ -266,13 +274,13 @@ error messages are reused for the three failure statuses.
 
 bash, zsh and fish scripts gain `tag` and `untag`:
 
-- the value of `-t` / `--tag` / `--tag=`: tag names, fetched with
-  `omapic tags --tsv` through the existing `--library` passthrough, with a
-  space in a name escaped the way the folder completion escapes directories;
-- positionals: files (plus `-`);
+- a bare word before `--paths` on the line: tag names, fetched with
+  `omapic tags --tsv` through the existing `--library` passthrough, quoted on
+  insertion as query words are;
+- the value of `--paths` and every bare word after it: files (plus `-`);
 - `--query` value: the existing OQL word completion used for `query`;
 - `--folder` value: the existing folder completion;
-- flags: `-t`/`--tag`, `-0`, `--dry-run`, `--include-disabled`, `--strict`,
+- flags: `--paths`, `-0`, `--dry-run`, `--include-disabled`, `--strict`,
   `--library`, `--help`.
 
 ### Documentation
@@ -294,14 +302,16 @@ because albums and favourites get their own commands.
   when another live copy still carries the tag.
 
 `tests/tst_cli.cpp`:
-- parse: no `-t`, neither selection, both selections, `-0` without `-`,
-  `--folder` without `--query`, `--all-copies` rejected, `-t` value with a
-  leading dash taken verbatim, `--tag=` form, path after `--`, help text.
+- parse: no tag name, blank tag name, neither selection, both selections,
+  `-0` without `-`, `--folder` without `--query`, `--all-copies` rejected, a
+  tag with a leading single dash, `--paths=` form, options after `--paths`,
+  path after `--`, help text.
 - two tags in one command: both applied to every photo; the same tag twice
   (and once via an alias) applied once; one bad name among good ones writes
   nothing.
-- tag by argument paths (relative and absolute), by `-` with newlines, by
-  `- -0` with NULs, by `--query` with `--folder` (including a disabled root).
+- tag by `--paths` (relative and absolute), by `--paths -` with newlines, by
+  `--paths - -0` with NULs, by `--query` with `--folder` (including a
+  disabled root).
 - symlinked path resolves to its photo; directory path errors; unknown path
   errors with nothing written; mixed good and bad paths write nothing.
 - `--dry-run` lists paths and writes nothing; does not create the tag.
@@ -313,15 +323,15 @@ because albums and favourites get their own commands.
 - older-schema library refused with the existing message, nothing written.
 - a second connection holding a write lock: exit 3, nothing written.
 - completion scripts list `tag`/`untag` and their options; bash completion
-  offers tag names after `-t` and files for positionals.
+  offers tag names before `--paths` and files after it.
 
 ## Left to the builder
 
 - Exact names and signatures of the two `Database` per-photo methods and how
   the four app call sites adopt them.
 - How positionals are parsed for these commands (the existing parser treats
-  trailing words as query parts for query commands; `tag`/`untag` collect
-  them as paths).
+  trailing words as query parts for query commands; `tag`/`untag` split
+  them into tags and, after `--paths`, paths).
 - Whether the summary line also reports how many photos already had (or
   lacked) the tags, and how that is counted.
 - Whether a bad tag name report lists the first offender or all of them.
