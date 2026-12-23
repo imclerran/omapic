@@ -66,6 +66,7 @@ private slots:
     void completionZsh();
     void completionBash();
     void completionBashCompletesInsideQuotes();
+    void completionBashFolderValues();
     void completionBashInsertsThroughReadline();
     void completionFish();
     void resolveMediaForView();
@@ -88,6 +89,12 @@ private:
     // Generate `shell`'s completion script and, when the shell is installed,
     // have it check the syntax (`shell checkFlag script`); QSKIP otherwise.
     void checkCompletionSyntax(const QString &shell, const QString &checkFlag);
+    // The generated bash script, written beside the library; the reason it can't
+    // be driven here (no bash, no built omapic beside the tests) or empty.
+    QString bashCompletionFile(QString *skipReason);
+    // Drive the generated bash script the way readline would for `words` (argv
+    // including "omapic"), against the seeded library, and return COMPREPLY.
+    QStringList completeBash(const QString &file, const QStringList &words);
 
     QTemporaryDir *m_dir = nullptr;
     int m_beach = -1, m_sunset = -1, m_people = -1, m_paris = -1, m_trip = -1, m_place = -1;
@@ -1029,43 +1036,61 @@ void TestCli::completionCommand()
     }
 }
 
+QString TestCli::bashCompletionFile(QString *skipReason)
+{
+    if (QStandardPaths::findExecutable(QStringLiteral("bash")).isEmpty()) {
+        *skipReason = QStringLiteral("bash is not installed");
+        return {};
+    }
+    const QString binDir = QCoreApplication::applicationDirPath() + QStringLiteral("/..");
+    if (!QFile::exists(binDir + QStringLiteral("/omapic"))) {
+        *skipReason = QStringLiteral("the omapic binary is not beside the tests");
+        return {};
+    }
+    const QString file = path(QStringLiteral("completion.bash"));
+    QFile f(file);
+    if (!f.open(QIODevice::WriteOnly)) {
+        *skipReason = QStringLiteral("cannot write the script");
+        return {};
+    }
+    f.write(cli::completionScript(QStringLiteral("bash")).toUtf8());
+    return file;
+}
+
+QStringList TestCli::completeBash(const QString &file, const QStringList &words)
+{
+    const QString bash = QStandardPaths::findExecutable(QStringLiteral("bash"));
+    const QString binDir = QCoreApplication::applicationDirPath() + QStringLiteral("/..");
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("PATH"), binDir + QLatin1Char(':') + env.value(QStringLiteral("PATH")));
+    env.insert(QStringLiteral("OMAPIC_LIBRARY"), dbPath());
+    QStringList quoted;
+    for (const QString &w : words)
+        quoted.append(QLatin1Char('\'') + QString(w).replace(QLatin1Char('\''), QStringLiteral("'\\''")) + QLatin1Char('\''));
+    const QString script = QStringLiteral(
+        "source '%1'; COMP_WORDS=(%2); COMP_CWORD=%3; COMP_LINE=\"${COMP_WORDS[*]}\"; "
+        "COMP_POINT=${#COMP_LINE}; _omapic; printf '%s\\n' \"${COMPREPLY[@]}\"")
+        .arg(file, quoted.join(QLatin1Char(' ')), QString::number(words.size() - 1));
+    QProcess p;
+    p.setProcessEnvironment(env);
+    p.start(bash, {QStringLiteral("-c"), script});
+    if (!p.waitForFinished(30000))
+        return QStringList{QStringLiteral("<timeout>")};
+    return QString::fromUtf8(p.readAllStandardOutput()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+}
+
 void TestCli::completionBashCompletesInsideQuotes()
 {
     // Drive the generated bash script the way readline would, with the current
     // word opened by a quote the shell hasn't closed yet, against the seeded
     // library (the script runs `omapic tags --tsv`, so the built binary must be
     // on PATH and OMAPIC_LIBRARY names the library).
-    const QString bash = QStandardPaths::findExecutable(QStringLiteral("bash"));
-    if (bash.isEmpty())
-        QSKIP("bash is not installed");
-    const QString binDir = QCoreApplication::applicationDirPath() + QStringLiteral("/..");
-    if (!QFile::exists(binDir + QStringLiteral("/omapic")))
-        QSKIP("the omapic binary is not beside the tests");
+    QString why;
+    const QString file = bashCompletionFile(&why);
+    if (file.isEmpty())
+        QSKIP(qPrintable(why));
     seedLibrary();
-    const QString file = path(QStringLiteral("completion.bash"));
-    QFile f(file);
-    QVERIFY(f.open(QIODevice::WriteOnly));
-    f.write(cli::completionScript(QStringLiteral("bash")).toUtf8());
-    f.close();
-
-    auto complete = [&](const QStringList &words) {
-        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-        env.insert(QStringLiteral("PATH"), binDir + QLatin1Char(':') + env.value(QStringLiteral("PATH")));
-        env.insert(QStringLiteral("OMAPIC_LIBRARY"), dbPath());
-        QStringList quoted;
-        for (const QString &w : words)
-            quoted.append(QLatin1Char('\'') + QString(w).replace(QLatin1Char('\''), QStringLiteral("'\\''")) + QLatin1Char('\''));
-        const QString script = QStringLiteral(
-            "source '%1'; COMP_WORDS=(%2); COMP_CWORD=%3; COMP_LINE=\"${COMP_WORDS[*]}\"; "
-            "COMP_POINT=${#COMP_LINE}; _omapic; printf '%s\\n' \"${COMPREPLY[@]}\"")
-            .arg(file, quoted.join(QLatin1Char(' ')), QString::number(words.size() - 1));
-        QProcess p;
-        p.setProcessEnvironment(env);
-        p.start(bash, {QStringLiteral("-c"), script});
-        if (!p.waitForFinished(30000))
-            return QStringList{QStringLiteral("<timeout>")};
-        return QString::fromUtf8(p.readAllStandardOutput()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-    };
+    auto complete = [&](const QStringList &words) { return completeBash(file, words); };
 
     // Unquoted: backslash-escaped, as before.
     QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("sun")}),
@@ -1092,6 +1117,37 @@ void TestCli::completionBashCompletesInsideQuotes()
     // A quote around the whole word, NOT included.
     QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("\"-peo")}),
              QStringList{QStringLiteral("-people\"")});
+}
+
+void TestCli::completionBashFolderValues()
+{
+    QString why;
+    const QString file = bashCompletionFile(&why);
+    if (file.isEmpty())
+        QSKIP(qPrintable(why));
+    seedLibrary();
+    const QString on = path(QStringLiteral("on")), off = path(QStringLiteral("off"));
+    // --folder offers the library roots (a space-containing one quoted) plus directories.
+    QStringList got = completeBash(file, {QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("--folder"), m_dir->path() + QStringLiteral("/o")});
+    QVERIFY2(got.contains(on), qPrintable(got.join(QLatin1Char('|'))));
+    QVERIFY(got.contains(off));
+    QVERIFY(got.contains(QStringLiteral("%1/on\\ e").arg(m_dir->path())));
+    QCOMPARE(got.count(on), 1); // the directory pass does not repeat a root
+    // A subdirectory that is not a root still completes as a directory.
+    got = completeBash(file, {QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("--folder"), on + QStringLiteral("/s")});
+    QCOMPARE(got, QStringList{on + QStringLiteral("/sub")});
+    // The same after --folder= and for the name lists.
+    got = completeBash(file, {QStringLiteral("omapic"), QStringLiteral("tags"), QStringLiteral("--folder"), QStringLiteral("="), m_dir->path() + QStringLiteral("/of")});
+    QCOMPARE(got, QStringList{off});
+    // A --folder on the line narrows the tags offered.
+    got = completeBash(file, {QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("--folder"), on + QStringLiteral("/sub"), QStringLiteral("")});
+    QVERIFY2(got.contains(QStringLiteral("beach")), qPrintable(got.join(QLatin1Char('|'))));
+    QVERIFY(!got.contains(QStringLiteral("sunset")));
+    // The folders subcommand completes and takes the list options.
+    QVERIFY(completeBash(file, {QStringLiteral("omapic"), QStringLiteral("fol")}).contains(QStringLiteral("folders")));
+    got = completeBash(file, {QStringLiteral("omapic"), QStringLiteral("folders"), QStringLiteral("--")});
+    QVERIFY(got.contains(QStringLiteral("--tsv")));
+    QVERIFY(!got.contains(QStringLiteral("--folder")));
 }
 
 void TestCli::completionBashInsertsThroughReadline()

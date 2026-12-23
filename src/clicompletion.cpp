@@ -7,10 +7,13 @@
 // tables parse() uses, so the scripts never drift from what the tool accepts.
 // Names (tags, albums, categories) are not baked in: the scripts call
 // `omapic tags --tsv` (and albums, categories) when a query word is completed,
-// passing on a --library already on the line, so they follow the library and
-// honour OMAPIC_LIBRARY like any other run. Names can contain spaces and shell
-// characters; each shell's own completion machinery quotes them on insertion
-// (bash's needs a printf '%q').
+// passing on a --library and every --folder already on the line, so they
+// follow the library and honour OMAPIC_LIBRARY like any other run, and a
+// scoped query offers only the names that occur in its folders. A --folder
+// value is completed from `omapic folders --tsv` (the roots) plus ordinary
+// directory completion. Names can contain spaces and shell characters; each
+// shell's own completion machinery quotes them on insertion (bash's needs a
+// printf '%q').
 
 #include "cli.h"
 
@@ -33,6 +36,7 @@ const Subcommand kSubcommands[] = {
     {Command::View, "view", "Open the matches in the viewer"},
     {Command::Slideshow, "slideshow", "Play the matches as a slideshow"},
     {Command::Completion, "completion", "Print a shell completion script"},
+    {Command::Folders, "folders", "List the root folders of the library"},
 };
 
 bool takesQueryWords(Command c)
@@ -54,6 +58,13 @@ bool takesPath(const OptionInfo &o)
     return o.name == QLatin1String("library");
 }
 
+// --folder: a library folder (root or subdirectory), completed from the roots
+// plus directories.
+bool takesFolder(const OptionInfo &o)
+{
+    return o.name == QLatin1String("folder");
+}
+
 QString fill(QString text, const QString &placeholder, const QString &value)
 {
     return text.replace(placeholder, value);
@@ -72,33 +83,59 @@ const char kZsh[] = R"zsh(#compdef omapic
 #
 # Query words are completed from the library as you type (tags, album: and
 # cat: names, is: values), by running omapic itself; $OMAPIC_LIBRARY and a
-# --library already on the line are honoured. Names are quoted as needed.
+# --library or --folder already on the line are honoured. A --folder value is
+# completed from the library's root folders and from directories. Names are
+# quoted as needed.
 
-# The --library=<path> to pass on when the line names one.
-_omapic_library() {
-  local i
+# The --<name>=<path> options already on the line, for each name given
+# (library, folder), one per line, to pass on to the lists fetched here.
+_omapic_passthrough() {
+  local i name
   for (( i = 1; i < CURRENT; i++ )); do
-    case ${words[i]} in
-      --library=*) print -r -- "${words[i]}"; return ;;
-      --library) (( i + 1 < CURRENT )) && print -r -- "--library=${words[i+1]}"; return ;;
-    esac
+    for name in "$@"; do
+      case ${words[i]} in
+        --$name=*) print -r -- "${words[i]}" ;;
+        --$name) (( i + 1 < CURRENT )) && print -r -- "--$name=${words[i+1]}" ;;
+      esac
+    done
   done
 }
 
 # Names of one kind ($1: tags, albums or categories), each described by its
-# category (or kind) and photo count.
+# category (or kind) and photo count, within the line's --folder scope.
 _omapic_names() {
-  local kind=$1 lib name count extra desc
-  local -a entries
-  lib=$(_omapic_library)
+  local kind=$1 name count extra desc
+  local -a entries pass
+  pass=(${(f)"$(_omapic_passthrough library folder)"})
   while IFS=$'\t' read -r name count extra; do
     [[ -z $name ]] && continue
     desc="$count photo"
     (( count != 1 )) && desc+=s
     [[ -n $extra ]] && desc="$extra, $desc"
     entries+=( "${name//:/\\:}:$desc" )
-  done < <(omapic $kind --tsv ${lib:+"$lib"} 2>/dev/null)
+  done < <(omapic $kind --tsv "${pass[@]}" 2>/dev/null)
   _describe -t $kind ${kind%s} entries
+}
+
+# The library's root folders, each described by its photo count and whether
+# the gallery has it disabled.
+_omapic_folder_roots() {
+  local p count state desc
+  local -a entries pass
+  pass=(${(f)"$(_omapic_passthrough library)"})
+  while IFS=$'\t' read -r p count state; do
+    [[ -z $p ]] && continue
+    desc="$count photo"
+    (( count != 1 )) && desc+=s
+    [[ $state == disabled ]] && desc+=", disabled"
+    entries+=( "${p//:/\\:}:$desc" )
+  done < <(omapic folders --tsv "${pass[@]}" 2>/dev/null)
+  _describe -t folders 'library folder' entries
+}
+
+# A --folder value: a root folder, or any directory (under one).
+_omapic_folders() {
+  _alternative 'folders:library folder:_omapic_folder_roots' 'directories:directory:_files -/'
 }
 
 # The query predicates, fetched from omapic so an installed script never goes
@@ -181,8 +218,11 @@ QString zshOptionSpecs(Command c)
             const QStringList values = valuesOf(o);
             const QString action = !values.isEmpty() ? QStringLiteral("(%1)").arg(values.join(QLatin1Char(' ')))
                 : takesPath(o) ? QStringLiteral("_files")
+                : takesFolder(o) ? QStringLiteral("_omapic_folders")
                 : QString();
-            specs.append(QStringLiteral("'--%1=[%2]:%3:%4'").arg(o.name, help, o.valueName, action));
+            // A repeatable option (--folder) is offered again after it was used.
+            const QString repeat = takesFolder(o) ? QStringLiteral("*") : QString();
+            specs.append(QStringLiteral("'%5--%1=[%2]:%3:%4'").arg(o.name, help, o.valueName, action, repeat));
         } else if (!o.shortName.isNull() && o.name.size() == 1) {
             specs.append(QStringLiteral("'-%1[%2]'").arg(o.shortName).arg(help));
         } else {
@@ -224,19 +264,31 @@ const char kBash[] = R"bash(# bash completion for omapic, generated by `omapic c
 #
 # Query words are completed from the library as you type (tags, album: and
 # cat: names, is: values), by running omapic itself; $OMAPIC_LIBRARY and a
-# --library already on the line are honoured. Names are quoted as needed.
+# --library or --folder already on the line are honoured. A --folder value is
+# completed from the library's root folders and from directories. Names are
+# quoted as needed.
 
 # Keep `album:Trip` one word: bash normally breaks words at ':'.
 COMP_WORDBREAKS=${COMP_WORDBREAKS//:/}
 
-# The --library=<path> to pass on when the line names one.
-_omapic_library() {
-  local i
+# The --<name>=<path> options already on the line, for each name given
+# (library, folder), one per line, to pass on to the lists fetched here.
+# `--folder=path` arrives as the three words --folder, =, path.
+_omapic_passthrough() {
+  local i name w
   for (( i = 1; i < COMP_CWORD; i++ )); do
-    case ${COMP_WORDS[i]} in
-      --library=*) printf '%s' "${COMP_WORDS[i]}"; return ;;
-      --library) (( i + 1 < COMP_CWORD )) && printf -- '--library=%s' "${COMP_WORDS[i+1]}"; return ;;
-    esac
+    w=${COMP_WORDS[i]}
+    for name in "$@"; do
+      if [[ $w == --$name=* ]]; then
+        printf '%s\n' "$w"
+      elif [[ $w == --$name ]]; then
+        if (( i + 2 < COMP_CWORD )) && [[ ${COMP_WORDS[i+1]} == = ]]; then
+          printf -- '--%s=%s\n' "$name" "${COMP_WORDS[i+2]}"
+        elif (( i + 1 < COMP_CWORD )); then
+          printf -- '--%s=%s\n' "$name" "${COMP_WORDS[i+1]}"
+        fi
+      fi
+    done
   done
 }
 
@@ -264,14 +316,35 @@ _omapic_add() {
   done
 }
 
-# Names of one kind ($1: tags, albums or categories), with $2 in front.
+# Names of one kind ($1: tags, albums or categories), with $2 in front,
+# within the line's --folder scope.
 _omapic_names() {
-  local kind=$1 prefix=$2 lib name rest
-  local -a names=()
-  lib=$(_omapic_library)
+  local kind=$1 prefix=$2 name rest
+  local -a names=() pass=()
+  mapfile -t pass < <(_omapic_passthrough library folder)
   while IFS=$'\t' read -r name rest; do
     [[ -n $name ]] && names+=( "$prefix$name" )
-  done < <(omapic "$kind" --tsv ${lib:+"$lib"} 2>/dev/null)
+  done < <(omapic "$kind" --tsv "${pass[@]}" 2>/dev/null)
+  _omapic_add "${names[@]}"
+}
+
+# A --folder value: the library's root folders, then any other directory
+# that matches (a root is not repeated).
+_omapic_folders() {
+  local p rest d known
+  local -a names=() pass=()
+  mapfile -t pass < <(_omapic_passthrough library)
+  while IFS=$'\t' read -r p rest; do
+    [[ -n $p ]] && names+=( "$p" )
+  done < <(omapic folders --tsv "${pass[@]}" 2>/dev/null)
+  while IFS= read -r d; do
+    [[ -z $d ]] && continue
+    known=0
+    for p in "${names[@]}"; do
+      [[ $p == "$d" ]] && { known=1; break; }
+    done
+    (( known )) || names+=( "$d" )
+  done < <(compgen -d -- "$cur" 2>/dev/null)
   _omapic_add "${names[@]}"
 }
 
@@ -380,6 +453,7 @@ QString bashScript()
             const QStringList fixed = valuesOf(o);
             const QString action = !fixed.isEmpty() ? QStringLiteral("_omapic_add %1").arg(fixed.join(QLatin1Char(' ')))
                 : takesPath(o) ? QStringLiteral("compopt -o default")
+                : takesFolder(o) ? QStringLiteral("_omapic_folders")
                 : QStringLiteral(":");
             values.append(QStringLiteral("      %1:--%2) %3; return ;;").arg(QLatin1String(s.name), o.name, action));
         }
@@ -401,22 +475,25 @@ const char kFish[] = R"fish(# fish completion for omapic, generated by `omapic c
 #
 # Query words are completed from the library as you type (tags, album: and
 # cat: names, is: values), by running omapic itself; $OMAPIC_LIBRARY and a
-# --library already on the line are honoured. Names are quoted as needed.
+# --library or --folder already on the line are honoured. A --folder value is
+# completed from the library's root folders and from directories. Names are
+# quoted as needed.
 
-# The --library=<path> to pass on when the line names one.
-function __omapic_library
+# The --<name>=<path> options already on the line, for each name given
+# (library, folder), to pass on to the lists fetched here.
+function __omapic_passthrough
     set -l tokens (commandline -opc)
     for i in (seq (count $tokens))
-        switch $tokens[$i]
-            case '--library=*'
-                echo $tokens[$i]
-                return
-            case --library
-                if test $i -lt (count $tokens)
-                    set -l next (math $i + 1)
-                    echo "--library=$tokens[$next]"
-                end
-                return
+        for name in $argv
+            switch $tokens[$i]
+                case "--$name=*"
+                    echo $tokens[$i]
+                case "--$name"
+                    if test $i -lt (count $tokens)
+                        set -l next (math $i + 1)
+                        echo "--$name=$tokens[$next]"
+                    end
+            end
         end
     end
 end
@@ -438,10 +515,11 @@ function __omapic_query_sub
 end
 
 # Names of one kind ($kind: tags, albums or categories) with $prefix in front,
-# each described by its category (or kind) and photo count.
+# each described by its category (or kind) and photo count, within the line's
+# --folder scope.
 function __omapic_names --argument-names kind prefix
-    set -l lib (__omapic_library)
-    omapic $kind --tsv $lib 2>/dev/null | while read -l line
+    set -l pass (__omapic_passthrough library folder)
+    omapic $kind --tsv $pass 2>/dev/null | while read -l line
         set -l f (string split \t -- $line)
         test -n "$f[1]"; or continue
         set -l desc "$f[2] photos"
@@ -449,6 +527,21 @@ function __omapic_names --argument-names kind prefix
         test -n "$f[3]"; and set desc "$f[3], $desc"
         printf '%s%s\t%s\n' "$prefix" "$f[1]" "$desc"
     end
+end
+
+# A --folder value: the library's root folders, each described by its photo
+# count and whether the gallery has it disabled, then directories.
+function __omapic_folders
+    set -l pass (__omapic_passthrough library)
+    omapic folders --tsv $pass 2>/dev/null | while read -l line
+        set -l f (string split \t -- $line)
+        test -n "$f[1]"; or continue
+        set -l desc "$f[2] photos"
+        test "$f[2]" = 1; and set desc "1 photo"
+        test "$f[3]" = disabled; and set desc "$desc, disabled"
+        printf '%s\t%s\n' "$f[1]" "$desc"
+    end
+    __fish_complete_directories (commandline -ct)
 end
 
 # The query predicates, fetched from omapic so an installed script never goes
@@ -523,6 +616,8 @@ QString fishScript()
                     line += QStringLiteral(" -x -a %1").arg(fishQuote(fixed.join(QLatin1Char(' '))));
                 else if (takesPath(o))
                     line += QStringLiteral(" -r -F");
+                else if (takesFolder(o))
+                    line += QStringLiteral(" -x -a '(__omapic_folders)'");
                 else
                     line += QStringLiteral(" -x");
             }
