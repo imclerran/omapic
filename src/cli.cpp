@@ -1032,6 +1032,8 @@ Options parse(const QStringList &args)
             o.tags.append(a);
         else if (a == QStringLiteral("-"))
             o.readStdin = true;
+        else if (a.isEmpty())
+            o.error = QStringLiteral("--paths needs a path"); // an empty word can name no photo
         else
             o.paths.append(a);
     };
@@ -1041,6 +1043,8 @@ Options parse(const QStringList &args)
         const QString a = args.at(i);
         if (literal) {
             word(a);
+            if (!o.error.isEmpty())
+                return o;
             continue;
         }
         if (a == QStringLiteral("--")) {
@@ -1069,6 +1073,8 @@ Options parse(const QStringList &args)
                 return o;
             }
             word(a);
+            if (!o.error.isEmpty())
+                return o;
             continue;
         }
         if (spec->takesValue && !hasValue) {
@@ -1116,6 +1122,8 @@ Options parse(const QStringList &args)
         } else if (n == QLatin1String("paths")) {
             o.pathsGiven = true;
             word(value);
+            if (!o.error.isEmpty())
+                return o;
         } else if (n == QLatin1String("query")) {
             if (value.trimmed().isEmpty()) {
                 o.error = QStringLiteral("--query needs a query");

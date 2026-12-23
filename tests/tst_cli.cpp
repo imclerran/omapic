@@ -478,6 +478,9 @@ void TestCli::parseWriteCommands()
     QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("--query"), QStringLiteral("x")}).error,
              QStringLiteral("tag takes --paths or --query, not both"));
     QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths")}).error, QStringLiteral("Option --paths needs a value"));
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths=")}).error, QStringLiteral("--paths needs a path"));
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths"), QStringLiteral("")}).error, QStringLiteral("--paths needs a path"));
+    QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("")}).error, QStringLiteral("--paths needs a path"));
     QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("--folder"), QStringLiteral("/x")}).error,
              QStringLiteral("--folder needs --query"));
     QCOMPARE(parse({QStringLiteral("tag"), QStringLiteral("v"), QStringLiteral("--paths"), QStringLiteral("a.jpg"), QStringLiteral("--strict")}).error,
