@@ -5,6 +5,7 @@
 #include "cli.h"
 
 #include <QDateTime>
+#include <QDir>
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonArray>
@@ -156,6 +157,101 @@ int openLibrary(Database &db, const Options &opts, QTextStream &err)
         return kExitLibrary;
     }
     return kExitLibrary;
+}
+
+// --- Folder scope ---------------------------------------------------------------
+
+// A --folder value as a comparable path: absolute (against the current
+// directory), cleaned, without a trailing slash ("/" stays "/").
+QString normalizeFolderArg(const QString &arg)
+{
+    QString p = QDir::cleanPath(QFileInfo(arg).absoluteFilePath());
+    while (p.size() > 1 && p.endsWith(QLatin1Char('/')))
+        p.chop(1);
+    return p;
+}
+
+// The app's membership rule, string-wise: `path` is `folder` or under it.
+bool isAtOrUnder(const QString &path, const QString &folder)
+{
+    return path == folder || (path.startsWith(folder) && path.size() > folder.size()
+                              && path.at(folder.size()) == QLatin1Char('/'));
+}
+
+// Roots worth suggesting for a path that matched none: those sharing the most
+// leading path components with it, best first, at most five.
+QStringList folderSuggestions(const QString &value, const QVector<FolderInfo> &roots)
+{
+    const QStringList want = value.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    QVector<QPair<int, QString>> scored;
+    for (const FolderInfo &f : roots) {
+        const QStringList have = f.path.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        int common = 0;
+        while (common < want.size() && common < have.size() && want.at(common) == have.at(common))
+            ++common;
+        if (common > 0)
+            scored.append({common, f.path});
+    }
+    std::stable_sort(scored.begin(), scored.end(),
+                     [](const QPair<int, QString> &a, const QPair<int, QString> &b) { return a.first > b.first; });
+    QStringList out;
+    for (const auto &sc : scored) {
+        out.append(sc.second);
+        if (out.size() >= 5)
+            break;
+    }
+    return out;
+}
+
+// Resolve every --folder against the library's root folders into the paths
+// loadPhotos scopes by: the value as given when it is a root or under one
+// (string-wise, after normalizing), else by canonical paths on both sides so a
+// symlinked spelling on either side still meets — the result then keeps the
+// stored root's spelling, which is what the photo paths carry. A value under
+// no root is a usage error with suggestions. Duplicates are dropped, order kept.
+int resolveFolders(const Options &opts, Database &db, QTextStream &err, QStringList &scope)
+{
+    if (opts.folders.isEmpty())
+        return kExitMatches;
+    const QVector<FolderInfo> roots = db.loadFolders();
+    for (const QString &arg : opts.folders) {
+        const QString value = normalizeFolderArg(arg);
+        QString resolved;
+        for (const FolderInfo &f : roots) {
+            QString root = f.path;
+            while (root.size() > 1 && root.endsWith(QLatin1Char('/')))
+                root.chop(1);
+            if (isAtOrUnder(value, root)) {
+                resolved = value;
+                break;
+            }
+        }
+        if (resolved.isEmpty()) {
+            const QString canonical = QFileInfo(value).canonicalFilePath();
+            if (!canonical.isEmpty()) {
+                for (const FolderInfo &f : roots) {
+                    const QString canonicalRoot = QFileInfo(f.path).canonicalFilePath();
+                    if (canonicalRoot.isEmpty() || !isAtOrUnder(canonical, canonicalRoot))
+                        continue;
+                    QString root = f.path;
+                    while (root.size() > 1 && root.endsWith(QLatin1Char('/')))
+                        root.chop(1);
+                    resolved = root + canonical.mid(canonicalRoot.size());
+                    break;
+                }
+            }
+        }
+        if (resolved.isEmpty()) {
+            err << "omapic: --folder: '" << arg << "' is not a library folder or under one\n";
+            const QStringList suggestions = folderSuggestions(value, roots);
+            if (!suggestions.isEmpty())
+                err << "  did you mean: " << suggestions.join(QStringLiteral(", ")) << '\n';
+            return kExitUsage;
+        }
+        if (!scope.contains(resolved))
+            scope.append(resolved);
+    }
+    return kExitMatches;
 }
 
 // Print a parse error the way compilers do: the message, the query with a
@@ -315,10 +411,11 @@ photosort::Mode sortMode(const QString &key)
     return photosort::Mode::Name;
 }
 
-int resolveQuery(const Options &opts, Database &db, const oql::Node &tree, QTextStream &err, Resolved &out)
+int resolveQuery(const Options &opts, Database &db, const oql::Node &tree, const QStringList &scope,
+                 QTextStream &err, Resolved &out)
 {
     const oql::EvalContext ctx = db.evalContext();
-    for (const Photo &p : db.loadPhotos(/*activeOnly=*/!opts.includeDisabled)) {
+    for (const Photo &p : db.loadPhotos(/*activeOnly=*/!opts.includeDisabled, scope)) {
         if (p.isDuplicate && !opts.allCopies)
             continue; // the flat view collapses copies by content hash
         if (!oql::matches(tree, p.tagIds, ctx))
@@ -985,6 +1082,10 @@ int runHeadless(const Options &opts, QTextStream &out, QTextStream &err)
     const int opened = openLibrary(db, opts, err);
     if (opened != kExitMatches)
         return opened;
+    QStringList scope;
+    const int scoped = resolveFolders(opts, db, err, scope);
+    if (scoped != kExitMatches)
+        return scoped;
 
     if (opts.command != Command::Query)
         return runNameList(opts, db, out);
@@ -998,7 +1099,7 @@ int runHeadless(const Options &opts, QTextStream &out, QTextStream &err)
         return kExitMatches;
     }
     Resolved r;
-    const int code = resolveQuery(opts, db, q.tree, err, r);
+    const int code = resolveQuery(opts, db, q.tree, scope, err, r);
     switch (opts.output) {
     case Output::Count:
         out << r.photos.size() << '\n';
@@ -1033,11 +1134,15 @@ int resolveMedia(const Options &opts, QList<QUrl> &urls, QTextStream &err)
     const int opened = openLibrary(db, opts, err);
     if (opened != kExitMatches)
         return opened;
+    QStringList scope;
+    const int scoped = resolveFolders(opts, db, err, scope);
+    if (scoped != kExitMatches)
+        return scoped;
     Parsed q;
     if (parseQuery(opts, db, err, q) != kExitMatches)
         return kExitUsage;
     Resolved r;
-    const int code = resolveQuery(opts, db, q.tree, err, r);
+    const int code = resolveQuery(opts, db, q.tree, scope, err, r);
     if (code != kExitMatches) {
         if (code == kExitNoMatches)
             err << "omapic: nothing matches " << q.canonical << '\n';

@@ -46,6 +46,7 @@ private slots:
 
     void queryListsMatchesInGalleryOrder();
     void queryScopeFlags();
+    void queryFolderScope();
     void querySortFlags();
     void queryOutputShapes();
     void queryExplainAndNotes();
@@ -148,6 +149,11 @@ void TestCli::seedLibrary()
     db.insertFolder(on);
     const int offId = db.insertFolder(off);
     db.setFolderEnabled(offId, false);
+    // A third, enabled root with a space in its name and no photos, for the
+    // completion scripts' quoting.
+    const QString one = path(QStringLiteral("on e"));
+    QDir().mkpath(one);
+    db.insertFolder(one);
 
     // b.jpg: beach+sunset, dated 2000; a.jpg: beach, dated 3000, favorite + Trip;
     // c.jpg: a byte-identical copy of a.jpg (same hash, added later);
@@ -369,6 +375,71 @@ void TestCli::queryScopeFlags()
     QVERIFY(out.contains(QStringLiteral("off/e.jpg")));
     QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--include-disabled"), QStringLiteral("--all-copies"), QStringLiteral("beach")}, &out), cli::kExitMatches);
     QCOMPARE(out.split('\n', Qt::SkipEmptyParts).size(), 4);
+}
+
+void TestCli::queryFolderScope()
+{
+    seedLibrary();
+    const QString on = path(QStringLiteral("on")), off = path(QStringLiteral("off"));
+    QString out, err;
+    auto lines = [&] { return out.split('\n', Qt::SkipEmptyParts); };
+
+    // A root: a and b (c is a copy of a within the scope too, gone.jpg is missing).
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), on, QStringLiteral("beach")}, &out), cli::kExitMatches);
+    QCOMPARE(lines(), (QStringList{path(QStringLiteral("on/a.jpg")), path(QStringLiteral("on/b.jpg"))}));
+    // A subfolder: c is the only copy in scope, so it is listed.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), on + QStringLiteral("/sub"), QStringLiteral("beach")}, &out), cli::kExitMatches);
+    QCOMPARE(lines(), QStringList{path(QStringLiteral("on/sub/c.jpg"))});
+    // A disabled root is searched when named; --include-disabled adds nothing.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), off, QStringLiteral("beach")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(lines(), QStringList{path(QStringLiteral("off/e.jpg"))});
+    QVERIFY(err.isEmpty());
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), on, QStringLiteral("--include-disabled"), QStringLiteral("beach")}, &out), cli::kExitMatches);
+    QCOMPARE(lines().size(), 2);
+    // Several folders union; overlapping ones list each photo once.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), on + QStringLiteral("/sub"), QStringLiteral("--folder"), off, QStringLiteral("beach")}, &out), cli::kExitMatches);
+    QCOMPARE(lines(), (QStringList{path(QStringLiteral("on/sub/c.jpg")), path(QStringLiteral("off/e.jpg"))}));
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), on, QStringLiteral("--folder"), on + QStringLiteral("/sub"), QStringLiteral("beach")}, &out), cli::kExitMatches);
+    QCOMPARE(lines().size(), 2);
+    // Trailing slash, and a relative path from the current directory.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), on + QStringLiteral("/"), QStringLiteral("--count"), QStringLiteral("beach")}, &out), cli::kExitMatches);
+    QCOMPARE(out.trimmed(), QStringLiteral("2"));
+    {
+        const QString cwd = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(m_dir->path()));
+        QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), QStringLiteral("on/sub"), QStringLiteral("beach")}, &out), cli::kExitMatches);
+        QDir::setCurrent(cwd);
+        QCOMPARE(lines(), QStringList{path(QStringLiteral("on/sub/c.jpg"))});
+    }
+    // A symlinked path to a root resolves, and the listed paths are the stored ones.
+    QVERIFY(QFile::link(on, path(QStringLiteral("link"))));
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), path(QStringLiteral("link/sub")), QStringLiteral("beach")}, &out), cli::kExitMatches);
+    QCOMPARE(lines(), QStringList{path(QStringLiteral("on/sub/c.jpg"))});
+    // A root registered through a symlink is found by its real path, and the
+    // listed path keeps the stored (symlinked) spelling.
+    {
+        QVERIFY(QDir().mkpath(path(QStringLiteral("real"))));
+        QVERIFY(QFile::link(path(QStringLiteral("real")), path(QStringLiteral("alias"))));
+        touch(path(QStringLiteral("real/r.jpg")));
+        Database db;
+        QVERIFY(db.open(dbPath(), QStringLiteral("more")));
+        db.insertFolder(path(QStringLiteral("alias")));
+        db.linkPhotoTag(db.insertPhoto(path(QStringLiteral("alias/r.jpg")), QStringLiteral("hr"), 100), m_beach);
+        db = Database();
+        QSqlDatabase::removeDatabase(QStringLiteral("more"));
+    }
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), path(QStringLiteral("real")), QStringLiteral("beach")}, &out), cli::kExitMatches);
+    QCOMPARE(lines(), QStringList{path(QStringLiteral("alias/r.jpg"))});
+    // A root that no longer exists on disk still resolves by its stored path:
+    // exit 1 (its only photo is gone from disk), not a usage error.
+    QVERIFY(QDir(off).removeRecursively());
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), off, QStringLiteral("--count"), QStringLiteral("beach")}, &out), cli::kExitNoMatches);
+    QCOMPARE(out.trimmed(), QStringLiteral("0"));
+    // Not a library folder: exit 2, the message, and a suggestion.
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--folder"), path(QStringLiteral("nowhere")), QStringLiteral("beach")}, &out, &err), cli::kExitUsage);
+    QVERIFY(err.contains(QStringLiteral("--folder: '") + path(QStringLiteral("nowhere")) + QStringLiteral("' is not a library folder or under one")));
+    QVERIFY(err.contains(QStringLiteral("did you mean: ")));
+    QVERIFY(err.contains(on));
 }
 
 void TestCli::querySortFlags()
@@ -790,6 +861,12 @@ void TestCli::resolveMediaForView()
     QVERIFY(urls.isEmpty());
     err.flush();
     QVERIFY(e.contains(QStringLiteral("nothing matches")));
+    urls.clear();
+    QCOMPARE(cli::resolveMedia(cli::parse({QStringLiteral("view"), QStringLiteral("--folder"), path(QStringLiteral("on/sub")), QStringLiteral("beach")}), urls, err),
+             cli::kExitMatches);
+    QCOMPARE(urls, QList<QUrl>{QUrl::fromLocalFile(path(QStringLiteral("on/sub/c.jpg")))});
+    QCOMPARE(cli::resolveMedia(cli::parse({QStringLiteral("view"), QStringLiteral("--folder"), path(QStringLiteral("nowhere")), QStringLiteral("beach")}), urls, err),
+             cli::kExitUsage);
     QCOMPARE(cli::resolveMedia(cli::parse({QStringLiteral("view"), QStringLiteral("zzz")}), urls, err),
              cli::kExitUsage);
     QCOMPARE(cli::resolveMedia(cli::parse({QStringLiteral("view")}), urls, err), cli::kExitUsage);
