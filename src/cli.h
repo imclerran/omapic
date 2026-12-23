@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <QIODevice>
 #include <QList>
 #include <QString>
 #include <QStringList>
@@ -11,8 +12,10 @@
 #include <QUrl>
 #include <QVector>
 
-// The command-line interface: `omapic query|tags|albums|categories` (headless,
-// read-only), `omapic view|slideshow` (resolve a query, then open the viewer)
+// The command-line interface: `omapic query|tags|albums|categories|folders`
+// (headless, read-only), `omapic tag|untag` (headless, the one write path:
+// tags are bare words, photos follow --paths or come from --query), `omapic
+// view|slideshow` (resolve a query, then open the viewer)
 // and `omapic completion` (print a shell completion script). main.cpp
 // dispatches on the subcommand before creating any application object;
 // everything here runs on omapic-core only, so the tests drive it against a
@@ -26,6 +29,9 @@
 //   omapic folders [--counts | --tsv | --json | --jsonl]
 //   omapic predicates [is] [--tsv]
 //   omapic completion zsh|bash|fish
+//   omapic tag   <tag>... --paths <path>... | - [-0] [--dry-run]
+//   omapic tag   <tag>... --query '<query>' [--folder <path>]... [--include-disabled] [--strict] [--dry-run]
+//   omapic untag (the same forms)
 //   omapic view [scope/sort flags] [--strict] [--fullscreen] '<query>'
 //   omapic slideshow [scope/sort flags] [--interval S] [--shuffle]
 //                    [--shuffle-folders] [--crossfade] [--start-random]
@@ -59,7 +65,7 @@
 // the app to upgrade it, or newer than this build).
 namespace cli {
 
-enum class Command { None, Query, Tags, Albums, Categories, View, Slideshow, Completion, Predicates, Folders };
+enum class Command { None, Query, Tags, Albums, Categories, View, Slideshow, Completion, Predicates, Folders, Tag, Untag };
 // How a headless command prints. Plain is one path (query) or one name (tags,
 // albums, categories) per line; Count and Nul are query's, Counts (name, tab,
 // photo count) and Tsv (name, count, then the tag's category or the album's
@@ -83,6 +89,17 @@ struct Options {
     // --folder <path>, as given, in order: the library folders (roots, or
     // directories under them) to search, enabled or not. Empty: the usual scope.
     QStringList folders;
+    // tag / untag: the bare words before --paths (the tags, as typed, in
+    // order); the --paths value and every bare word after it (the photos, as
+    // typed, without `-`); whether --paths was given at all; whether a `-`
+    // among the paths asks for stdin; whether -0 makes that stdin
+    // NUL-separated; and --dry-run.
+    QStringList tags;
+    QStringList paths;
+    bool pathsGiven = false;
+    bool readStdin = false;
+    bool nulInput = false;
+    bool dryRun = false;
     Output output = Output::Plain;
     bool explain = false;
     // Refuse any reading that depended on the library's names (every oql::Note)
@@ -135,12 +152,13 @@ QString completionScript(const QString &shell);
 // The gallery's library file (~/.local/share/omapic/library.db).
 QString defaultDatabasePath();
 // The library a command reads: --library, else $OMAPIC_LIBRARY, else the
-// default. Always opened read-only.
+// default. Opened read-only, or read-write by tag and untag.
 QString libraryPath(const Options &opts);
 
 // Run a headless command against the library libraryPath(opts) names, writing
-// to the streams. Returns the exit code.
-int runHeadless(const Options &opts, QTextStream &out, QTextStream &err);
+// to the streams. `in` is what `-` reads for tag and untag; null means stdin.
+// Returns the exit code.
+int runHeadless(const Options &opts, QTextStream &out, QTextStream &err, QIODevice *in = nullptr);
 
 // Resolve a view/slideshow query to file URLs in gallery order, applying the
 // scope flags and skipping files missing from disk (reported on `err`).

@@ -117,9 +117,9 @@ folder or an album; **Save as smart album…** keeps the query instead.
 
 ## Command line
 
-The gallery's library can be queried from a terminal, read-only, with the same
-[query language](#query-language-oql) smart albums use. It is safe to run while
-the gallery is open.
+The gallery's library can be queried from a terminal, and tags applied or
+removed, with the same [query language](#query-language-oql) smart albums use.
+It is safe to run while the gallery is open.
 
 ```sh
 omapic query 'beach (sunset | sunrise) -people'   # one path per line
@@ -138,6 +138,9 @@ omapic slideshow --interval 3 --shuffle 'beach'    # play them as a slideshow
 omapic tags --library ~/backup/library.db          # read another library
 omapic query --folder ~/Pictures/Trips beach       # only under that library folder (repeat --folder for several)
 omapic folders --counts                            # the library's root folders, enabled or not
+omapic tag vacation 'summer trip' --paths IMG_0012.jpg  # apply tags to photos (untag removes them)
+omapic tag july --query 'camera:x100 taken:2024'        # ...to a query's matches
+omapic query 'is:untagged' | omapic tag triage --paths - # ...to paths on stdin (-0 for NUL-separated)
 omapic completion zsh                              # a completion script (see below)
 ```
 
@@ -159,8 +162,8 @@ number Settings › Library shows.
 Every subcommand reads the gallery's own library
 (`~/.local/share/omapic/library.db`, or wherever `$XDG_DATA_HOME` points)
 unless `--library <path>` names another one, or, failing that, the
-`OMAPIC_LIBRARY` environment variable does. The library is only ever opened
-read-only; an error names the path that couldn't be opened.
+`OMAPIC_LIBRARY` environment variable does. The library is opened read-only
+except by `tag` and `untag`; an error names the path that couldn't be opened.
 
 `query`, `view` and `slideshow` share the scope and sort flags: by default the
 results are what the gallery's flat view shows — one copy per file content
@@ -214,12 +217,37 @@ matched, 2 a usage or query error, 3 the library couldn't be opened. The tool
 never migrates the library: if it is older than the installed Omapic, launch
 the app once to upgrade it.
 
+### Writing tags
+
+`omapic tag <tag>... --paths <photo>...` applies every tag named to every
+selected photo, and `omapic untag` removes them. The bare words before
+`--paths` are the tags (quote a name with spaces for the shell); everything
+after `--paths` is a photo. Among the photos, `-` reads paths from stdin, one
+per line, or NUL-separated with `-0`, as `omapic query -0` prints them.
+Instead of `--paths`, `--query '<query>'` selects exactly what `omapic query`
+would list with the same `--folder`, `--include-disabled` and `--strict`.
+Forgetting `--paths` is harmless: the stray filename is read as a tag and the
+command stops for want of photos before creating anything.
+
+The write is what the gallery itself does: it reaches every copy of the same
+content, the tag is remembered for the content so it survives a delete and
+re-import, and tag rules apply. Everything is checked first and written in one
+transaction: an unknown path, a directory, or a bad tag name writes nothing
+and exits 1 with every problem listed. `--dry-run` lists the photos that would
+change and writes nothing. A tag that does not exist yet is created; an alias
+resolves to its tag; a name that belongs to an album (Favorites included) is
+refused, because albums and favourites get their own commands. The gallery
+shows the change after its next rescan or restart. Exit codes: 0 written,
+1 nothing selected or invalid input, 2 usage, 3 the library could not be
+opened or written (for example another writer held it for more than five
+seconds).
+
 ### Shell completion
 
 `omapic completion zsh|bash|fish` prints a completion script for the shell.
 It completes the subcommands, each one's options (and the values of `--sort`),
-library folders after `--folder` (the roots, then any directory), and query
-words: tag names by default, album names after `album:`, category names after
+library folders after `--folder` (the roots, then any directory), tag names on
+`tag` and `untag` until `--paths` and files after it, and query words: tag names by default, album names after `album:`, category names after
 `cat:`, and the `is:` values — all fetched from omapic as you type
 (`omapic tags --tsv`, `omapic folders --tsv`, `omapic predicates is --tsv`, …),
 so `OMAPIC_LIBRARY` and a `--library` or `--folder` already on the line are

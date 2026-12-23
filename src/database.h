@@ -36,6 +36,12 @@ public:
     // the app once to upgrade it); SchemaNewer means it is ahead (update Omapic).
     enum class OpenStatus { Ok, CannotOpen, SchemaOlder, SchemaNewer };
     OpenStatus openReadOnly(const QString &path, const QString &connectionName = {});
+    // Open an existing library for writing, for the command-line tool's tag and
+    // untag: the same refusals as openReadOnly (a missing file is never created,
+    // an older or newer schema is refused rather than migrated), foreign keys
+    // and the busy timeout set as the app sets them, and the reserved ids
+    // resolved. No rows are created and the journal mode is left alone.
+    OpenStatus openReadWrite(const QString &path, const QString &connectionName = {});
 
     // True when the most recent open() refused because the library's schema
     // version is newer than this build understands. Lets the UI show a clear
@@ -48,8 +54,13 @@ public:
     // can assert an upgraded library lands on it.
     static int currentSchemaVersion();
 
-    bool beginTransaction();  // wrap many writes in one commit (much faster)
+    bool beginTransaction();  // wrap many writes in one commit (much faster); deferred, as the app wants
+    // BEGIN IMMEDIATE: take the write lock now, or fail (lastError set) once the
+    // busy timeout passes with another writer holding it. The command line uses
+    // this so a write either happens whole or not at all.
+    bool beginImmediateTransaction();
     bool commitTransaction();
+    bool rollbackTransaction();
 
     // Photos in the active (shown) set — or, with activeOnly false, every photo
     // including those under disabled folders (the CLI's --include-disabled).
@@ -100,6 +111,13 @@ public:
     QVector<PhotoRef> allPhotoRefs();              // id/path/hash/stats of every row, for rescan
     int ensureTag(const QString &name);            // returns tag id, creating if needed
     int tagIdByName(const QString &name);          // case-insensitive lookup, -1 if none
+    // True for a name in any internal namespace (_auto:, _album:, _system:),
+    // case-insensitively after trimming: never a name a user may give a tag.
+    static bool isReservedTagName(const QString &name);
+    // The stored form of a typed tag name, as ensureTag stores it: `|` → `/`,
+    // straight quotes → typographic, whitespace simplified. Lookups that must
+    // find what ensureTag created (the command line's untag) go through this.
+    static QString sanitizeTagName(const QString &name);
     QString tagName(int tagId);                    // current name, empty if unknown
     void renameTag(int tagId, const QString &newName);
     bool linkPhotoTag(int photoId, int tagId);
@@ -109,6 +127,14 @@ public:
     // copy. Falls back to the single row when the hash isn't computed yet.
     void linkTagToContent(int photoId, int tagId);
     void unlinkTagFromContent(int photoId, int tagId);
+    // The gallery's tag application / removal for one photo, as one call, so
+    // Library, LibraryWorker and the command line run identical code: apply
+    // links every live copy of the content, archives the tag against the hash
+    // and materialises its implications; remove unlinks every copy and drops
+    // the archive row once no live copy carries the tag. Neither opens a
+    // transaction; callers wrap many in one.
+    void applyTagToPhoto(int photoId, int tagId);
+    void removeTagFromPhoto(int photoId, int tagId);
     void deleteTag(int tagId); // delete a tag and all its photo links
 
     // Apply `tagId` to a photo exactly as the gallery does (link every live copy
@@ -162,6 +188,9 @@ public:
     // existing album of the same name (even a hidden/empty one). Returns -1 when
     // the name is blank or already belongs to a non-album tag.
     int createAlbum(const QString &name);
+    // The album whose display name is `name` (sanitised, case-insensitive), or
+    // -1 when there is none or the stored name belongs to a non-album tag.
+    int albumIdByDisplayName(const QString &name);
 
     // --- Smart albums (saved OQL queries) ---
     // A smart album is a stored query tree (schema v17+: JSON in smart_albums.query,
@@ -304,6 +333,7 @@ public:
     void setSidecarWrittenAt(int photoId, qint64 whenSecs); // last sidecar sync marker
     qint64 sidecarWrittenAt(int photoId);                   // the stored marker, -1 if NULL
     QString photoPath(int photoId);                         // stored path, empty if none
+    int photoIdByPath(const QString &path);                 // exact stored-path match, -1 if none
 
     // --- Sidecar write queue (schema v11+) ---
     // Photos whose tags changed and whose XMP sidecar is due for a rewrite. Fed

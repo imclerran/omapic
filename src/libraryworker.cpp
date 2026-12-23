@@ -412,9 +412,7 @@ qint64 LibraryWorker::applyImportedTags(int photoId, const QString &path,
     const auto linkTag = [&](int tagId) {
         if (tagId < 0)
             return;
-        m_db.linkTagToContent(photoId, tagId); // every copy of this content
-        m_db.rememberContentTag(hash, tagId);
-        m_db.applyImplications(hash, tagId);
+        m_db.applyTagToPhoto(photoId, tagId); // every copy of this content, archived, implied
     };
     const auto applyFlat = [&](const QStringList &names) {
         for (const QString &n : names) {
@@ -482,12 +480,8 @@ void LibraryWorker::addTagToPhotos(const QList<int> &photoIds, const QString &na
     m_db.beginTransaction();
     int done = 0;
     for (int pid : photoIds) {
-        if (pid >= 0) {
-            const QString hash = m_db.photoHash(pid);
-            m_db.linkTagToContent(pid, tagId); // every copy of this content
-            m_db.rememberContentTag(hash, tagId);
-            m_db.applyImplications(hash, tagId); // and any tags this one implies
-        }
+        if (pid >= 0)
+            m_db.applyTagToPhoto(pid, tagId); // every copy of this content, archived, implied
         ++done;
         if (done % step == 0 || done == total)
             emit progress(tr("Applying tag…"), done, total);
@@ -535,10 +529,8 @@ void LibraryWorker::removeTagFromPhotos(const QList<int> &photoIds, int tagId)
     m_db.beginTransaction();
     int done = 0;
     for (int pid : photoIds) {
-        if (pid >= 0) {
-            m_db.unlinkTagFromContent(pid, tagId); // every copy of this content
-            m_db.forgetContentTag(m_db.photoHash(pid), tagId);
-        }
+        if (pid >= 0)
+            m_db.removeTagFromPhoto(pid, tagId); // every copy of this content
         ++done;
         if (done % step == 0 || done == total)
             emit progress(tr("Removing tag…"), done, total);

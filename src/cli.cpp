@@ -6,6 +6,7 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonArray>
@@ -44,6 +45,8 @@ const CommandName kCommands[] = {
     {"slideshow", Command::Slideshow},
     {"completion", Command::Completion},
     {"folders", Command::Folders},
+    {"tag", Command::Tag},
+    {"untag", Command::Untag},
 };
 
 // Which commands an option belongs to.
@@ -54,10 +57,13 @@ enum Scope : unsigned {
     Slideshow_ = 1u << int(Command::Slideshow),
     Predicates_ = 1u << int(Command::Predicates),
     Folders_ = 1u << int(Command::Folders),
+    Tag_ = 1u << int(Command::Tag),
+    Untag_ = 1u << int(Command::Untag),
+    Write = Tag_ | Untag_, // the commands that change the library
     WithQuery = Query_ | View_ | Slideshow_,
     Gui = View_ | Slideshow_,
     Names = (1u << int(Command::Tags)) | (1u << int(Command::Albums)) | (1u << int(Command::Categories)),
-    WithLibrary = WithQuery | Names | Folders_, // every command that reads the library
+    WithLibrary = WithQuery | Names | Folders_ | Write, // every command that opens the library
 };
 
 struct OptionSpec {
@@ -78,14 +84,17 @@ const OptionSpec kOptions[] = {
     {"tsv", 0, false, Names | Predicates_ | Folders_, "", "Tab-separated: name, photos, then a tag's category or an album's kind (predicates: name, description; folders: enabled or disabled)."},
     {"json", 0, false, Query_ | Names | Folders_, "", "Print an indented JSON array of objects."},
     {"jsonl", 0, false, Query_ | Names | Folders_, "", "Print one compact JSON object per line."},
-    {"0", '0', false, Query_, "", "Separate paths with NUL instead of newline (for xargs -0)."},
+    {"0", '0', false, Query_ | Write, "", "NUL-separated paths instead of one per line (query: the output, for xargs -0; tag, untag: the paths read from -)."},
     {"explain", 0, false, Query_, "", "Print how the query was read instead of matches (exit 0 when it parses)."},
-    {"strict", 0, false, WithQuery, "", "Refuse a reading that depends on your tag names or a broken smart album."},
+    {"strict", 0, false, WithQuery | Write, "", "Refuse a reading that depends on your tag names or a broken smart album."},
     {"sort", 0, true, WithQuery, "name|date|tags", "Order, as the gallery sorts: name (default), date, tags."},
     {"reverse", 0, false, WithQuery, "", "Reverse the order."},
     {"all-copies", 0, false, WithQuery | Names, "", "Keep duplicate copies of the same content."},
-    {"include-disabled", 0, false, WithQuery | Names, "", "Include photos under disabled folders (no further effect with --folder)."},
-    {"folder", 0, true, WithQuery | Names, "path", "Only photos under this library folder (a root, or a directory under one); repeatable, searched even when disabled."},
+    {"include-disabled", 0, false, WithQuery | Names | Write, "", "Include photos under disabled folders (no further effect with --folder)."},
+    {"folder", 0, true, WithQuery | Names | Write, "path", "Only photos under this library folder (a root, or a directory under one); repeatable, searched even when disabled."},
+    {"paths", 0, true, Write, "path", "The photos: this path and every bare word after it (- reads paths from stdin, one per line)."},
+    {"query", 0, true, Write, "query", "The photos: those matching this OQL query, as `omapic query` would list them."},
+    {"dry-run", 0, false, Write, "", "List the photos that would change and write nothing."},
     {"fullscreen", 0, false, Gui, "", "Open full screen."},
     {"interval", 0, true, Slideshow_, "S", "Seconds per photo (default 4)."},
     {"shuffle", 0, false, Slideshow_, "", "Shuffle the photos."},
@@ -123,9 +132,10 @@ QString commandName(Command c)
 
 const char kLibraryEnv[] = "OMAPIC_LIBRARY";
 
-// Open the library libraryPath(opts) names, read-only, explaining on `err`
-// (naming the path) when that isn't possible. Returns kExitMatches when open.
-int openLibrary(Database &db, const Options &opts, QTextStream &err)
+// Open the library libraryPath(opts) names, read-only (or read-write for the
+// tag and untag commands), explaining on `err` (naming the path) when that
+// isn't possible. Returns kExitMatches when open.
+int openLibrary(Database &db, const Options &opts, QTextStream &err, bool write = false)
 {
     const QString dbPath = libraryPath(opts);
     // "Launch omapic once to create it" only helps for the gallery's own
@@ -133,7 +143,7 @@ int openLibrary(Database &db, const Options &opts, QTextStream &err)
     const bool chosen = !opts.library.isEmpty() || !qEnvironmentVariableIsEmpty(kLibraryEnv);
     static int seq = 0;
     const QString conn = QStringLiteral("cli_%1").arg(++seq);
-    switch (db.openReadOnly(dbPath, conn)) {
+    switch (write ? db.openReadWrite(dbPath, conn) : db.openReadOnly(dbPath, conn)) {
     case Database::OpenStatus::Ok:
         return kExitMatches;
     case Database::OpenStatus::CannotOpen:
@@ -744,6 +754,213 @@ int runPredicates(const Options &opts, QTextStream &out)
     return kExitMatches;
 }
 
+// --- tag / untag -------------------------------------------------------------------
+
+// The paths a write command names: its --paths words plus, for `-`, every
+// line (or NUL-separated entry) of `in`. Blank entries are dropped.
+QStringList writePathArgs(const Options &opts, QIODevice *in)
+{
+    QStringList args = opts.paths;
+    if (!opts.readStdin)
+        return args;
+    QFile file;
+    if (!in) {
+        if (!file.open(stdin, QIODevice::ReadOnly))
+            return args;
+        in = &file;
+    }
+    const QByteArray all = in->readAll();
+    const QList<QByteArray> parts = all.split(opts.nulInput ? '\0' : '\n');
+    for (const QByteArray &raw : parts) {
+        QString p = QString::fromLocal8Bit(raw);
+        while (p.endsWith(QLatin1Char('\r')))
+            p.chop(1);
+        if (!p.isEmpty())
+            args.append(p);
+    }
+    return args;
+}
+
+// Resolve every path a write command names to a photo row: the stored path
+// string-wise (after making the argument absolute and clean), else by canonical
+// paths on both sides so a symlinked spelling still meets. A directory, or a
+// path no photo has, is an error; every bad path is reported and the command
+// writes nothing. Duplicates collapse, first position kept.
+int resolveWritePaths(const QStringList &args, Database &db, QTextStream &err, QList<int> &ids)
+{
+    if (args.isEmpty()) {
+        err << "omapic: no paths given\n";
+        return kExitNoMatches;
+    }
+    bool bad = false;
+    QHash<QString, int> canonicalIds; // canonical stored path -> id, built on first need
+    bool canonicalBuilt = false;
+    for (const QString &arg : args) {
+        if (QFileInfo(arg).isDir()) {
+            err << "omapic: " << arg << " is a directory; use --query with --folder to select photos under it\n";
+            bad = true;
+            continue;
+        }
+        int id = db.photoIdByPath(normalizeFolderArg(arg));
+        if (id < 0) {
+            const QString canonical = QFileInfo(arg).canonicalFilePath();
+            if (!canonical.isEmpty()) {
+                if (!canonicalBuilt) {
+                    for (const PhotoRef &r : db.allPhotoRefs()) {
+                        const QString c = QFileInfo(r.path).canonicalFilePath();
+                        if (!c.isEmpty() && !canonicalIds.contains(c))
+                            canonicalIds.insert(c, r.id);
+                    }
+                    canonicalBuilt = true;
+                }
+                id = canonicalIds.value(canonical, -1);
+            }
+        }
+        if (id < 0) {
+            err << "omapic: " << arg << " is not in the library\n";
+            bad = true;
+            continue;
+        }
+        if (!ids.contains(id))
+            ids.append(id);
+    }
+    return bad ? kExitNoMatches : kExitMatches;
+}
+
+// A tag named on a write command: either an existing tag (by id, aliases
+// resolved) or, for `tag`, a name to create inside the write transaction.
+struct WriteTag {
+    int id = -1;
+    QString name; // the name to create when id < 0
+};
+
+// Check every tag name before anything is written (reserved namespaces, album
+// collisions, and for untag existence), collapsing repeats. Every bad name is
+// reported; one bad name fails the command.
+int resolveWriteTags(const Options &opts, Database &db, QTextStream &err, QList<WriteTag> &tags)
+{
+    const bool removing = opts.command == Command::Untag;
+    bool bad = false;
+    for (const QString &raw : opts.tags) {
+        // As the gallery stores it, so `a|b` and `a/b` are one name to tag,
+        // untag and the summary alike.
+        const QString name = Database::sanitizeTagName(raw);
+        if (Database::isReservedTagName(name)) {
+            err << "omapic: '" << raw << "' is reserved\n";
+            bad = true;
+            continue;
+        }
+        if (db.albumIdByDisplayName(name) >= 0) {
+            err << "omapic: '" << raw << "' is an album; albums have their own commands\n";
+            bad = true;
+            continue;
+        }
+        const int id = db.resolveTagName(name);
+        if (id >= 0 && db.isAutoTag(id)) {
+            err << "omapic: '" << raw << "' is an automatic tag and follows the file\n";
+            bad = true;
+            continue;
+        }
+        if (id < 0 && removing) {
+            err << "omapic: no tag named '" << raw << "'\n";
+            bad = true;
+            continue;
+        }
+        bool seen = false;
+        for (const WriteTag &t : tags) {
+            if (id >= 0 ? t.id == id : (t.id < 0 && t.name.compare(name, Qt::CaseInsensitive) == 0)) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen)
+            tags.append({id, name});
+    }
+    return bad ? kExitNoMatches : kExitMatches;
+}
+
+int runWrite(const Options &opts, Database &db, QIODevice *in, QTextStream &out, QTextStream &err)
+{
+    const bool removing = opts.command == Command::Untag;
+
+    QList<WriteTag> tags;
+    if (resolveWriteTags(opts, db, err, tags) != kExitMatches)
+        return kExitNoMatches;
+
+    QList<int> ids;
+    QStringList paths; // stored paths, in selection order (for --dry-run)
+    if (opts.pathsGiven) {
+        const int code = resolveWritePaths(writePathArgs(opts, in), db, err, ids);
+        if (code != kExitMatches)
+            return code;
+        for (int id : ids)
+            paths.append(db.photoPath(id));
+    } else {
+        QStringList scope;
+        const int scoped = resolveFolders(opts, db, err, scope);
+        if (scoped != kExitMatches)
+            return scoped;
+        Parsed q;
+        if (parseQuery(opts, db, err, q) != kExitMatches)
+            return kExitUsage;
+        Resolved r;
+        if (resolveQuery(opts, db, q.tree, scope, err, r) != kExitMatches) {
+            err << "omapic: no photos match\n";
+            return kExitNoMatches;
+        }
+        for (const Photo &p : r.photos) {
+            ids.append(p.id);
+            paths.append(p.path);
+        }
+    }
+
+    if (opts.dryRun) {
+        for (const QString &p : paths)
+            out << p << '\n';
+        return kExitMatches;
+    }
+
+    const auto writeFailed = [&]() {
+        err << "omapic: could not write to the library at " << libraryPath(opts) << ": " << db.lastError() << '\n';
+        return kExitLibrary;
+    };
+    if (!db.beginImmediateTransaction())
+        return writeFailed();
+    QList<int> tagIds;
+    for (WriteTag &t : tags) {
+        if (t.id < 0)
+            t.id = db.ensureTag(t.name);
+        if (t.id < 0) {
+            db.rollbackTransaction();
+            err << "omapic: '" << t.name << "' is reserved\n";
+            return kExitNoMatches;
+        }
+        tagIds.append(t.id);
+    }
+    for (int pid : ids) {
+        for (int tagId : tagIds) {
+            if (removing)
+                db.removeTagFromPhoto(pid, tagId);
+            else
+                db.applyTagToPhoto(pid, tagId);
+        }
+    }
+    if (!db.commitTransaction()) {
+        db.rollbackTransaction();
+        return writeFailed();
+    }
+
+    QStringList names;
+    for (int tagId : tagIds)
+        names.append(QLatin1Char('\'') + db.tagName(tagId) + QLatin1Char('\''));
+    const QString count = QStringLiteral("%1 photo%2").arg(ids.size()).arg(ids.size() == 1 ? "" : "s");
+    if (removing)
+        out << "Removed " << names.join(QStringLiteral(", ")) << " from " << count << '\n';
+    else
+        out << "Tagged " << count << " with " << names.join(QStringLiteral(", ")) << '\n';
+    return kExitMatches;
+}
+
 } // namespace
 
 // --- Dispatch and parsing -------------------------------------------------------
@@ -777,7 +994,8 @@ bool isSubcommand(const QString &arg)
 bool isHeadless(Command c)
 {
     return c == Command::Query || c == Command::Tags || c == Command::Albums || c == Command::Categories
-        || c == Command::Predicates || c == Command::Completion || c == Command::Folders;
+        || c == Command::Predicates || c == Command::Completion || c == Command::Folders
+        || c == Command::Tag || c == Command::Untag;
 }
 
 Command commandFor(const QString &arg)
@@ -802,13 +1020,31 @@ Options parse(const QStringList &args)
     // is a usage error rather than silently part of the query. Short options
     // (-0, -h) count only before the query, because `-0` is valid OQL (NOT the
     // tag "0") and `-people` starts a query. After `--` everything is query text.
+    // For tag and untag there is no query text: a bare word is a tag until
+    // --paths, and a photo path from then on (`-` meaning stdin), so short
+    // options count anywhere on the line.
+    const bool write = o.command == Command::Tag || o.command == Command::Untag;
     QStringList queryParts;
+    const auto word = [&](const QString &a) {
+        if (!write)
+            queryParts.append(a);
+        else if (!o.pathsGiven)
+            o.tags.append(a);
+        else if (a == QStringLiteral("-"))
+            o.readStdin = true;
+        else if (a.isEmpty())
+            o.error = QStringLiteral("--paths needs a path"); // an empty word can name no photo
+        else
+            o.paths.append(a);
+    };
     bool literal = false;
     int shapes = 0; // output shapes given (--count, --json, --jsonl, -0, --counts)
     for (int i = 1; i < args.size(); ++i) {
         const QString a = args.at(i);
         if (literal) {
-            queryParts.append(a);
+            word(a);
+            if (!o.error.isEmpty())
+                return o;
             continue;
         }
         if (a == QStringLiteral("--")) {
@@ -816,7 +1052,7 @@ Options parse(const QStringList &args)
             continue;
         }
         const bool isLong = a.startsWith(QStringLiteral("--")) && a.size() > 2;
-        const bool isShort = !isLong && queryParts.isEmpty() && a.startsWith(QLatin1Char('-')) && a.size() == 2;
+        const bool isShort = !isLong && (write || queryParts.isEmpty()) && a.startsWith(QLatin1Char('-')) && a.size() == 2;
         QString name, value;
         bool hasValue = false;
         if (isLong) {
@@ -836,7 +1072,9 @@ Options parse(const QStringList &args)
                 o.error = QStringLiteral("Unknown option %1 (put -- before the query if it is query text)").arg(a);
                 return o;
             }
-            queryParts.append(a);
+            word(a);
+            if (!o.error.isEmpty())
+                return o;
             continue;
         }
         if (spec->takesValue && !hasValue) {
@@ -875,8 +1113,25 @@ Options parse(const QStringList &args)
             o.output = Output::Jsonl;
             ++shapes;
         } else if (n == QLatin1String("0")) {
-            o.output = Output::Nul;
-            ++shapes;
+            if (write) {
+                o.nulInput = true;
+            } else {
+                o.output = Output::Nul;
+                ++shapes;
+            }
+        } else if (n == QLatin1String("paths")) {
+            o.pathsGiven = true;
+            word(value);
+            if (!o.error.isEmpty())
+                return o;
+        } else if (n == QLatin1String("query")) {
+            if (value.trimmed().isEmpty()) {
+                o.error = QStringLiteral("--query needs a query");
+                return o;
+            }
+            o.query = value;
+        } else if (n == QLatin1String("dry-run")) {
+            o.dryRun = true;
         } else if (n == QLatin1String("explain")) {
             o.explain = true;
         } else if (n == QLatin1String("strict")) {
@@ -923,6 +1178,33 @@ Options parse(const QStringList &args)
     }
     if (o.help)
         return o;
+
+    if (write) {
+        const QString name = commandName(o.command);
+        if (o.tags.isEmpty()) {
+            o.error = QStringLiteral("%1 needs at least one tag name").arg(name);
+            return o;
+        }
+        for (const QString &t : o.tags) {
+            if (t.simplified().isEmpty()) {
+                o.error = QStringLiteral("a tag name must not be blank");
+                return o;
+            }
+        }
+        if (o.pathsGiven && !o.query.isEmpty())
+            o.error = QStringLiteral("%1 takes --paths or --query, not both").arg(name);
+        else if (!o.pathsGiven && o.query.isEmpty())
+            o.error = QStringLiteral("%1 needs --paths <path>... or --query <query>").arg(name);
+        else if (o.nulInput && !o.readStdin)
+            o.error = QStringLiteral("-0 needs --paths -");
+        else if (o.query.isEmpty() && !o.folders.isEmpty())
+            o.error = QStringLiteral("--folder needs --query");
+        else if (o.query.isEmpty() && o.includeDisabled)
+            o.error = QStringLiteral("--include-disabled needs --query");
+        else if (o.query.isEmpty() && o.strict)
+            o.error = QStringLiteral("--strict needs --query");
+        return o;
+    }
 
     // Only one output shape makes sense at a time.
     if (shapes > 1) {
@@ -974,6 +1256,7 @@ QString usage(Command command)
               "       omapic tags | albums | categories    list names, one per line\n"
               "       omapic predicates [is]               list the query predicates (is: values)\n"
               "       omapic folders                       list the library's root folders\n"
+              "       omapic tag | untag <tag>... --paths <path>...  apply or remove tags (or --query)\n"
               "       omapic view [options] '<query>'      open the matches in the viewer\n"
               "       omapic slideshow [options] '<query>' play the matches as a slideshow\n"
               "       omapic completion zsh|bash|fish      print a shell completion script\n"
@@ -996,6 +1279,8 @@ QString usage(Command command)
         ts << " [options]";
     if (takesQuery(command))
         ts << " '<query>'";
+    else if (command == Command::Tag || command == Command::Untag)
+        ts << " <tag>... --paths <path>...|- | --query '<query>'";
     else if (command == Command::Completion)
         ts << " zsh|bash|fish";
     else if (command == Command::Predicates)
@@ -1025,6 +1310,15 @@ QString usage(Command command)
         ts << "List the library's root folders, one path per line, enabled or not. Counts\n"
               "(--counts, --tsv, --json, --jsonl) are every photo under the folder, as\n"
               "Settings > Library shows them.\n";
+        break;
+    case Command::Tag:
+    case Command::Untag:
+        ts << (command == Command::Tag ? "Apply every tag named to every selected photo, exactly as the gallery would:\n"
+                                       : "Remove every tag named from every selected photo, exactly as the gallery would:\n")
+           << "every copy of the same content, tag rules included. The bare words before\n"
+              "--paths are the tags; the photos are the words after it (- reads paths from\n"
+              "stdin), or the matches of --query. Nothing is written unless every path and\n"
+              "tag name is valid. The gallery shows the change after its next rescan or restart.\n";
         break;
     case Command::View: ts << "Open the matching photos in the viewer.\n"; break;
     case Command::Slideshow:
@@ -1102,7 +1396,7 @@ QString libraryPath(const Options &opts)
 
 // --- Commands -------------------------------------------------------------------
 
-int runHeadless(const Options &opts, QTextStream &out, QTextStream &err)
+int runHeadless(const Options &opts, QTextStream &out, QTextStream &err, QIODevice *in)
 {
     if (!opts.error.isEmpty()) {
         err << "omapic: " << opts.error << '\n' << usage(opts.command);
@@ -1118,10 +1412,13 @@ int runHeadless(const Options &opts, QTextStream &out, QTextStream &err)
     }
     if (opts.command == Command::Predicates)
         return runPredicates(opts, out);
+    const bool write = opts.command == Command::Tag || opts.command == Command::Untag;
     Database db;
-    const int opened = openLibrary(db, opts, err);
+    const int opened = openLibrary(db, opts, err, write);
     if (opened != kExitMatches)
         return opened;
+    if (write)
+        return runWrite(opts, db, in, out, err);
     if (opts.command == Command::Folders)
         return runFolders(opts, db, out);
     QStringList scope;

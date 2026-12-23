@@ -37,6 +37,8 @@ const Subcommand kSubcommands[] = {
     {Command::Slideshow, "slideshow", "Play the matches as a slideshow"},
     {Command::Completion, "completion", "Print a shell completion script"},
     {Command::Folders, "folders", "List the root folders of the library"},
+    {Command::Tag, "tag", "Apply tags to photos"},
+    {Command::Untag, "untag", "Remove tags from photos"},
 };
 
 bool takesQueryWords(Command c)
@@ -55,7 +57,19 @@ QStringList valuesOf(const OptionInfo &o)
 
 bool takesPath(const OptionInfo &o)
 {
-    return o.name == QLatin1String("library");
+    return o.name == QLatin1String("library") || o.name == QLatin1String("paths");
+}
+
+// --query on tag/untag: one query word, as the query commands complete them.
+bool takesQueryText(const OptionInfo &o)
+{
+    return o.name == QLatin1String("query");
+}
+
+// tag/untag: bare words are tag names until --paths, files after it.
+bool isWrite(Command c)
+{
+    return c == Command::Tag || c == Command::Untag;
 }
 
 // --folder: a library folder (root or subdirectory), completed from the roots
@@ -173,6 +187,15 @@ _omapic_query_word() {
   fi
 }
 
+# A bare word of tag/untag: a tag name until --paths has appeared, a file after.
+_omapic_tag_or_path() {
+  local i
+  for (( i = 1; i < CURRENT; i++ )); do
+    [[ ${words[i]} == --paths(|=*) ]] && { _files; return; }
+  done
+  _omapic_names tags
+}
+
 _omapic_subcommands() {
   local -a subcommands
   subcommands=(
@@ -221,6 +244,7 @@ QString zshOptionSpecs(Command c)
             const QString action = !values.isEmpty() ? QStringLiteral("(%1)").arg(values.join(QLatin1Char(' ')))
                 : takesPath(o) ? QStringLiteral("_files")
                 : takesFolder(o) ? QStringLiteral("_omapic_folders")
+                : takesQueryText(o) ? QStringLiteral("_omapic_query_word")
                 : QString();
             // A repeatable option (--folder) is offered again after it was used.
             const QString repeat = takesFolder(o) ? QStringLiteral("*") : QString();
@@ -243,6 +267,8 @@ QString zshScript()
         QString positional;
         if (takesQueryWords(s.command))
             positional = QStringLiteral(" \\\n        '*: :_omapic_query_word'");
+        else if (isWrite(s.command))
+            positional = QStringLiteral(" \\\n        '*: :_omapic_tag_or_path'");
         else if (s.command == Command::Completion)
             positional = QStringLiteral(" \\\n        '1:shell:(zsh bash fish)'");
         cases.append(QStringLiteral("    %1)\n      _arguments -C -S \\\n        %2%3 && ret=0\n      ;;")
@@ -393,6 +419,15 @@ _omapic_query_word() {
   esac
 }
 
+# A bare word of tag/untag: a tag name until --paths has appeared, a file after.
+_omapic_tag_or_path() {
+  local i
+  for (( i = 2; i < COMP_CWORD; i++ )); do
+    [[ ${COMP_WORDS[i]} == --paths ]] && { compopt -o default; return; }
+  done
+  _omapic_names tags ''
+}
+
 _omapic() {
   local cur prev sub i
   COMPREPLY=()
@@ -446,6 +481,7 @@ _omapic() {
 
   case $sub in
     query|view|slideshow) _omapic_query_word ;;
+    tag|untag) _omapic_tag_or_path ;;
     completion) _omapic_add zsh bash fish ;;
   esac
   # A predicate prefix wants the name typed right after it.
@@ -477,6 +513,7 @@ QString bashScript()
             const QString action = !fixed.isEmpty() ? QStringLiteral("_omapic_add %1").arg(fixed.join(QLatin1Char(' ')))
                 : takesPath(o) ? QStringLiteral("compopt -o default")
                 : takesFolder(o) ? QStringLiteral("_omapic_folders")
+                : takesQueryText(o) ? QStringLiteral("_omapic_query_word")
                 : QStringLiteral(":");
             values.append(QStringLiteral("      %1:--%2) %3; return ;;").arg(QLatin1String(s.name), o.name, action));
         }
@@ -535,6 +572,16 @@ end
 function __omapic_query_sub
     set -l tokens (commandline -opc)
     test (count $tokens) -ge 2; and contains -- "$tokens[2]" query view slideshow
+end
+
+# tag/untag, before --paths: bare words are tag names.
+function __omapic_before_paths
+    set -l tokens (commandline -opc)
+    test (count $tokens) -ge 2; and contains -- "$tokens[2]" tag untag; or return 1
+    for t in $tokens
+        string match -q -- '--paths*' $t; and return 1
+    end
+    return 0
 end
 
 # Names of one kind ($kind: tags, albums or categories) with $prefix in front,
@@ -604,6 +651,7 @@ end
 @OPTIONS@
 
 complete -c omapic -n __omapic_query_sub -f -a '(__omapic_query_words)'
+complete -c omapic -n __omapic_before_paths -f -a '(__omapic_names tags)'
 complete -c omapic -n '__omapic_sub completion' -f -a 'zsh bash fish'
 )fish";
 
@@ -623,7 +671,7 @@ QString fishScript()
     for (const Subcommand &s : kSubcommands) {
         const QString cond = fishQuote(QStringLiteral("__omapic_sub %1").arg(QLatin1String(s.name)));
         // The name lists take no positional argument at all.
-        if (!takesQueryWords(s.command) && s.command != Command::Completion)
+        if (!takesQueryWords(s.command) && !isWrite(s.command) && s.command != Command::Completion)
             options.append(QStringLiteral("complete -c omapic -n %1 -f").arg(cond));
         for (const OptionInfo &o : optionsFor(s.command)) {
             QString line = QStringLiteral("complete -c omapic -n %1").arg(cond);
@@ -641,6 +689,8 @@ QString fishScript()
                     line += QStringLiteral(" -r -F");
                 else if (takesFolder(o))
                     line += QStringLiteral(" -x -a '(__omapic_folders)'");
+                else if (takesQueryText(o))
+                    line += QStringLiteral(" -x -a '(__omapic_query_words)'");
                 else
                     line += QStringLiteral(" -x");
             }
