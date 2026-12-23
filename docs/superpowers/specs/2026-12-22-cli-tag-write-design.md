@@ -17,8 +17,9 @@ script or classifier that produces paths tag them without opening the gallery.
 
 ## Goals
 
-- `omapic tag <tag> …` and `omapic untag <tag> …` apply or remove one tag on a
-  set of photos chosen by path (arguments or stdin) or by OQL query.
+- `omapic tag -t <tag>… <photos>` and `omapic untag -t <tag>… <photos>` apply
+  or remove one or more tags on a set of photos chosen by path (arguments or
+  stdin) or by OQL query. Every given tag is applied to every selected photo.
 - A CLI tag write is indistinguishable, in the database, from the same tag
   applied in the gallery: it links every copy of the content, archives the tag
   against the content hash, and applies tag rules (implications), exactly as
@@ -49,8 +50,10 @@ script or classifier that produces paths tag them without opening the gallery.
 - A CLI write that leaves the library in a state the app never produces (for
   example a `photo_tags` row with no `content_tags` archive row, or a tag on
   one copy of a photo but not its duplicate).
-- Silently reading stdin when the user typed nothing after the tag name and
-  the terminal just sits there.
+- Silently reading stdin when the user named tags but no photos and the
+  terminal just sits there.
+- A command line where the reader cannot tell which words are tags and which
+  are photos. Tags always travel in `-t`; bare words are always photos.
 - A loose query tagging the whole library with no way to have seen it coming.
   `--dry-run` exists for this, and `--query` is an explicit flag rather than
   the default meaning of a bare word.
@@ -114,18 +117,33 @@ Where the shared write logic lives:
 ### Command line
 
 ```
-omapic tag   <tag> [<path>…] [-] [-0] [--dry-run] [--library <path>]
-omapic tag   <tag> --query <oql> [--folder <path>]… [--include-disabled] [--strict] [--dry-run] [--library <path>]
-omapic untag <tag> … (same forms)
+omapic tag   -t <tag>… [<path>…] [-] [-0] [--dry-run] [--library <path>]
+omapic tag   -t <tag>… --query <oql> [--folder <path>]… [--include-disabled] [--strict] [--dry-run] [--library <path>]
+omapic untag -t <tag>… (same forms)
 ```
 
-- `<tag>` is the first positional argument and is required. One tag per
-  invocation, as in the app.
-- **Path selection.** Remaining positionals are photo paths. A lone `-` reads
-  paths from stdin, one per line; with `-0`, NUL-separated (so
-  `omapic query -0 … | omapic tag <tag> - -0` works). `-0` without `-` is a
-  usage error. Paths may be relative; they are resolved against the current
-  directory.
+```
+omapic tag -t vacation IMG_0012.jpg IMG_0013.jpg
+omapic tag -t vacation -t 'summer trip' IMG_0012.jpg
+omapic tag -t vacation --query 'camera:x100 taken:2024' --folder ~/Pictures
+omapic query 'camera:x100' | grep 2024-07 | omapic tag -t july -
+omapic untag -t vacation IMG_0012.jpg
+```
+
+- **Tags.** `-t <name>` / `--tag <name>` / `--tag=<name>` names a tag; it is
+  repeatable and at least one is required (`omapic: --tag is required`,
+  exit 2). The value is taken verbatim, so a name beginning with a dash
+  (`-t -draft`, or a tag literally called `-t`) works; a multi-word name is
+  quoted for the shell, as any argument with a space is. The same tag given
+  twice (after sanitising and alias resolution) counts once. Tags and photos
+  are never positional neighbours: every bare word is a photo.
+- **Path selection.** Positionals are photo paths. A lone `-` reads paths from
+  stdin, one per line; with `-0`, NUL-separated (so
+  `omapic query -0 … | omapic tag -t <tag> - -0` works; plain `query` output
+  pipes into plain `-`). `-0` without `-` is a usage error. Paths may be
+  relative; they are resolved against the current directory. A path that
+  begins with a dash goes after `--`, which the parser already treats as the
+  end of options, or is written `./-x.jpg`.
 - **Query selection.** `--query <oql>` selects photos exactly as
   `omapic query <oql>` would with the same `--folder`, `--include-disabled`
   and `--strict` options: same parsing, same scope resolution, same error
@@ -163,15 +181,21 @@ mentions of the same photo collapse to one.
 An empty selection from stdin (nothing read) is reported as
 `omapic: no paths given` and exits 1.
 
-### Resolving the tag name
+### Resolving the tag names
 
-- `tag`: the name goes through `Database::ensureTag`, so it is sanitised,
+Every `-t` value is checked before anything is written; one bad name fails the
+whole command (first bad name reported, or all of them, builder's choice),
+exit 1, nothing written.
+
+- `tag`: each name goes through `Database::ensureTag`, so it is sanitised,
   aliases resolve, and a missing tag is created, as in the app. A name
   `ensureTag` refuses (the `_auto:` namespace) is an error:
   `omapic: '<name>' is reserved for automatic tags`, exit 1. On `--dry-run`
-  the tag is not created; the name is checked for the reserved namespace only.
-  The summary line uses the name as it ended up in the library (sanitised,
-  or the alias target's name).
+  no tag is created; names are checked for the reserved namespaces and album
+  collisions only. The summary line uses each name as it ended up in the
+  library (sanitised, or the alias target's name). Because a missing tag is
+  created inside the same transaction as the links, a failed write leaves no
+  new tag row behind.
 - `untag`: the name is looked up case-insensitively, consulting aliases, and
   must exist: `omapic: no tag named '<name>'`, exit 1. An automatic tag cannot
   be removed, as in the app: `omapic: '<name>' is an automatic tag and
@@ -195,19 +219,21 @@ transaction is opened with `BEGIN IMMEDIATE` through a new
 `beginTransaction()` is unchanged), so the write lock is taken, or refused
 after the busy timeout, before the first statement runs rather than part way
 through the set. A refused begin is reported as the write failure below. For
-each photo, `tag` does what the app does: look up the content hash, link the
-tag to every copy of that content, archive the tag against the hash, apply
-implications. `untag` unlinks the tag from every copy and drops the archive
-row when no live photo still carries it. On success the transaction commits
-and one summary line goes to stdout:
+each photo and each tag, `tag` does what the app does: look up the content
+hash, link the tag to every copy of that content, archive the tag against the
+hash, apply implications. `untag` unlinks the tag from every copy and drops
+the archive row when no live photo still carries it. On success the
+transaction commits and one summary line goes to stdout, tags in the order
+given:
 
 ```
 Tagged 12 photos with 'vacation'
-Removed 'vacation' from 12 photos
+Tagged 12 photos with 'vacation', 'summer trip'
+Removed 'vacation', 'summer trip' from 12 photos
 ```
 
 The count is the number of selected photos. (Reporting how many already had
-the tag is left to the builder; see below.) Exit 0.
+the tags is left to the builder; see below.) Exit 0.
 
 If the begin or the commit fails (for example another process held the write
 lock past the busy timeout), nothing is written and the command reports
@@ -240,13 +266,14 @@ error messages are reused for the three failure statuses.
 
 bash, zsh and fish scripts gain `tag` and `untag`:
 
-- first positional: tag names, fetched with `omapic tags --tsv` through the
-  existing `--library` passthrough;
-- later positionals: files (plus `-`);
+- the value of `-t` / `--tag` / `--tag=`: tag names, fetched with
+  `omapic tags --tsv` through the existing `--library` passthrough, with a
+  space in a name escaped the way the folder completion escapes directories;
+- positionals: files (plus `-`);
 - `--query` value: the existing OQL word completion used for `query`;
 - `--folder` value: the existing folder completion;
-- flags: `-0`, `--dry-run`, `--include-disabled`, `--strict`, `--library`,
-  `--help`.
+- flags: `-t`/`--tag`, `-0`, `--dry-run`, `--include-disabled`, `--strict`,
+  `--library`, `--help`.
 
 ### Documentation
 
@@ -267,8 +294,12 @@ because albums and favourites get their own commands.
   when another live copy still carries the tag.
 
 `tests/tst_cli.cpp`:
-- parse: missing tag, neither selection, both selections, `-0` without `-`,
-  `--folder` without `--query`, `--all-copies` rejected, help text.
+- parse: no `-t`, neither selection, both selections, `-0` without `-`,
+  `--folder` without `--query`, `--all-copies` rejected, `-t` value with a
+  leading dash taken verbatim, `--tag=` form, path after `--`, help text.
+- two tags in one command: both applied to every photo; the same tag twice
+  (and once via an alias) applied once; one bad name among good ones writes
+  nothing.
 - tag by argument paths (relative and absolute), by `-` with newlines, by
   `- -0` with NULs, by `--query` with `--folder` (including a disabled root).
 - symlinked path resolves to its photo; directory path errors; unknown path
@@ -282,17 +313,18 @@ because albums and favourites get their own commands.
 - older-schema library refused with the existing message, nothing written.
 - a second connection holding a write lock: exit 3, nothing written.
 - completion scripts list `tag`/`untag` and their options; bash completion
-  offers tag names after the command and files after the tag.
+  offers tag names after `-t` and files for positionals.
 
 ## Left to the builder
 
 - Exact names and signatures of the two `Database` per-photo methods and how
   the four app call sites adopt them.
 - How positionals are parsed for these commands (the existing parser treats
-  trailing words as query parts for query commands; `tag`/`untag` need
-  tag-then-paths).
+  trailing words as query parts for query commands; `tag`/`untag` collect
+  them as paths).
 - Whether the summary line also reports how many photos already had (or
-  lacked) the tag, and how that is counted.
+  lacked) the tags, and how that is counted.
+- Whether a bad tag name report lists the first offender or all of them.
 - Whether path lookup is one query per path or one load plus a map; both are
   fine at current library sizes.
 - The exact `omapic: …` wording where this document does not fix it, matching
