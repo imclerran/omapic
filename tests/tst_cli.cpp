@@ -1127,11 +1127,12 @@ void TestCli::completionBashFolderValues()
         QSKIP(qPrintable(why));
     seedLibrary();
     const QString on = path(QStringLiteral("on")), off = path(QStringLiteral("off"));
-    // --folder offers the library roots (a space-containing one quoted) plus directories.
+    // --folder offers the library roots plus directories, as raw file names (the
+    // script sets -o filenames, so readline quotes them and adds the slash).
     QStringList got = completeBash(file, {QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("--folder"), m_dir->path() + QStringLiteral("/o")});
     QVERIFY2(got.contains(on), qPrintable(got.join(QLatin1Char('|'))));
     QVERIFY(got.contains(off));
-    QVERIFY(got.contains(QStringLiteral("%1/on\\ e").arg(m_dir->path())));
+    QVERIFY(got.contains(path(QStringLiteral("on e"))));
     QCOMPARE(got.count(on), 1); // the directory pass does not repeat a root
     // A subdirectory that is not a root still completes as a directory.
     got = completeBash(file, {QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("--folder"), on + QStringLiteral("/s")});
@@ -1141,6 +1142,17 @@ void TestCli::completionBashFolderValues()
     QCOMPARE(got, QStringList{off});
     // A --folder on the line narrows the tags offered.
     got = completeBash(file, {QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("--folder"), on + QStringLiteral("/sub"), QStringLiteral("")});
+    QVERIFY2(got.contains(QStringLiteral("beach")), qPrintable(got.join(QLatin1Char('|'))));
+    QVERIFY(!got.contains(QStringLiteral("sunset")));
+    // ...also when that value is quoted or backslash-escaped on the line, as
+    // readline leaves a completed path with a space: the quoting is undone
+    // before it is passed on.
+    got = completeBash(file, {QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("--folder"), QLatin1Char('\'') + on + QLatin1Char('\''), QStringLiteral("")});
+    QVERIFY2(got.contains(QStringLiteral("sunset")), qPrintable(got.join(QLatin1Char('|'))));
+    got = completeBash(file, {QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("--folder=\"") + off + QLatin1Char('"'), QStringLiteral("")});
+    QVERIFY2(got.contains(QStringLiteral("beach")), qPrintable(got.join(QLatin1Char('|'))));
+    QVERIFY(!got.contains(QStringLiteral("sunset")));
+    got = completeBash(file, {QStringLiteral("omapic"), QStringLiteral("query"), QStringLiteral("--folder"), m_dir->path() + QStringLiteral("/o\\ff"), QStringLiteral("")});
     QVERIFY2(got.contains(QStringLiteral("beach")), qPrintable(got.join(QLatin1Char('|'))));
     QVERIFY(!got.contains(QStringLiteral("sunset")));
     // The folders subcommand completes and takes the list options.
