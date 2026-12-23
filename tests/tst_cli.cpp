@@ -11,6 +11,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QBuffer>
 #include <QDeadlineTimer>
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -61,6 +62,17 @@ private slots:
     void listCommandsFolderScope();
     void predicatesCommand();
     void foldersCommand();
+    void tagByPaths();
+    void tagNamesResolveAndDedupe();
+    void tagRefusesBadNames();
+    void tagUnknownPathWritesNothing();
+    void tagSymlinkedPathResolves();
+    void tagFromStdin();
+    void tagByQuery();
+    void tagDryRun();
+    void untagByPaths();
+    void tagRefusesUnopenableLibrary();
+    void tagFailsWhileAnotherWriterHoldsTheLock();
     void libraryChoice();
     void libraryOpenFailures();
     void completionCommand();
@@ -78,9 +90,14 @@ private slots:
 private:
     // Run a headless command line (without argv[0]) against the test library,
     // named with --library after the subcommand.
-    int run(const QStringList &args, QString *out = nullptr, QString *err = nullptr);
-    // The same with the arguments exactly as given.
-    int runRaw(const QStringList &args, QString *out = nullptr, QString *err = nullptr);
+    int run(const QStringList &args, QString *out = nullptr, QString *err = nullptr, QIODevice *in = nullptr);
+    // The same with the arguments exactly as given. `in` stands in for stdin.
+    int runRaw(const QStringList &args, QString *out = nullptr, QString *err = nullptr, QIODevice *in = nullptr);
+    // The user-visible tag names on the seeded photo at `rel`, sorted; "<none>"
+    // when the path is not in the library. Opens the library read-only.
+    QStringList tagsOf(const QString &rel);
+    // True when content_tags holds (hash, tag name).
+    bool archived(const QString &hash, const QString &tagName);
     // Seed the library: a tagged photo set on disk, a disabled folder, a
     // duplicate copy, and one file missing from disk.
     void seedLibrary();
@@ -121,23 +138,68 @@ void TestCli::touch(const QString &p)
     f.write("x");
 }
 
-int TestCli::run(const QStringList &args, QString *out, QString *err)
+int TestCli::run(const QStringList &args, QString *out, QString *err, QIODevice *in)
 {
     QStringList withLibrary = args;
     withLibrary.insert(1, QStringLiteral("--library=") + dbPath());
-    return runRaw(withLibrary, out, err);
+    return runRaw(withLibrary, out, err, in);
 }
 
-int TestCli::runRaw(const QStringList &args, QString *out, QString *err)
+int TestCli::runRaw(const QStringList &args, QString *out, QString *err, QIODevice *in)
 {
     QString o, e;
     QTextStream outStream(&o), errStream(&e);
-    const int code = cli::runHeadless(cli::parse(args), outStream, errStream);
+    const int code = cli::runHeadless(cli::parse(args), outStream, errStream, in);
     outStream.flush();
     errStream.flush();
     if (out) *out = o;
     if (err) *err = e;
     return code;
+}
+
+QStringList TestCli::tagsOf(const QString &rel)
+{
+    static int seq = 0;
+    const QString conn = QStringLiteral("probe_%1").arg(++seq);
+    QStringList names;
+    {
+        Database db;
+        if (db.openReadOnly(dbPath(), conn) != Database::OpenStatus::Ok)
+            return {QStringLiteral("<unopenable>")};
+        const int id = db.photoIdByPath(path(rel));
+        if (id < 0) {
+            names = {QStringLiteral("<none>")};
+        } else {
+            for (const TagInfo &t : db.photoTags(id))
+                names.append(t.name);
+            names.sort();
+        }
+    }
+    QSqlDatabase::removeDatabase(conn);
+    return names;
+}
+
+bool TestCli::archived(const QString &hash, const QString &tagName)
+{
+    static int seq = 0;
+    const QString conn = QStringLiteral("archive_%1").arg(++seq);
+    bool found = false;
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+        db.setDatabaseName(dbPath());
+        if (db.open()) {
+            QSqlQuery q(db);
+            q.prepare(QStringLiteral("SELECT 1 FROM content_tags ct JOIN tags t ON t.id = ct.tag_id "
+                                     "WHERE ct.hash = ? AND t.name = ?"));
+            q.addBindValue(hash);
+            q.addBindValue(tagName);
+            q.exec();
+            found = q.next();
+        }
+        db.close();
+    }
+    QSqlDatabase::removeDatabase(conn);
+    return found;
 }
 
 void TestCli::seedLibrary()
@@ -913,6 +975,272 @@ void TestCli::foldersCommand()
     // --help names the subcommand.
     QCOMPARE(runRaw({QStringLiteral("folders"), QStringLiteral("--help")}, &out), cli::kExitMatches);
     QVERIFY(out.startsWith(QStringLiteral("Usage: omapic folders")));
+}
+
+void TestCli::tagByPaths()
+{
+    seedLibrary();
+    QString out, err;
+    // Absolute paths; a.jpg's byte-identical copy sub/c.jpg is tagged too.
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("vacation"), QStringLiteral("--paths"),
+                  path(QStringLiteral("on/b.jpg")), path(QStringLiteral("on/a.jpg"))}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Tagged 2 photos with 'vacation'\n"));
+    QVERIFY2(err.isEmpty(), qPrintable(err));
+    QVERIFY(tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("vacation")));
+    QVERIFY(tagsOf(QStringLiteral("on/a.jpg")).contains(QStringLiteral("vacation")));
+    QVERIFY(tagsOf(QStringLiteral("on/sub/c.jpg")).contains(QStringLiteral("vacation")));
+    QVERIFY(!tagsOf(QStringLiteral("on/d.jpg")).contains(QStringLiteral("vacation")));
+    QVERIFY(archived(QStringLiteral("ha"), QStringLiteral("vacation")));
+    QVERIFY(archived(QStringLiteral("hb"), QStringLiteral("vacation")));
+    // Relative to the current directory; the same photo twice (and via its
+    // copy) counts once; re-tagging is idempotent; a photo under a disabled
+    // folder is tagged when named explicitly.
+    const QString cwd = QDir::currentPath();
+    QVERIFY(QDir::setCurrent(m_dir->path()));
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("vacation"), QStringLiteral("two"), QStringLiteral("--paths"),
+                  QStringLiteral("on/a.jpg"), QStringLiteral("./on/a.jpg"), QStringLiteral("on/sub/c.jpg"), QStringLiteral("off/e.jpg")}, &out, &err),
+             cli::kExitMatches);
+    QVERIFY(QDir::setCurrent(cwd));
+    QCOMPARE(out, QStringLiteral("Tagged 3 photos with 'vacation', 'two'\n"));
+    QVERIFY(tagsOf(QStringLiteral("off/e.jpg")).contains(QStringLiteral("two")));
+    QVERIFY(tagsOf(QStringLiteral("on/a.jpg")).contains(QStringLiteral("two")));
+    // One photo: singular.
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("solo"), QStringLiteral("--paths"), path(QStringLiteral("on/d.jpg"))}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Tagged 1 photo with 'solo'\n"));
+}
+
+void TestCli::tagNamesResolveAndDedupe()
+{
+    seedLibrary();
+    QString out, err;
+    // An alias resolves to its tag; case folds; both collapse to one 'beach'.
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("seaside"), QStringLiteral("Beach"), QStringLiteral("beach"),
+                  QStringLiteral("New One"), QStringLiteral("new  one"), QStringLiteral("--paths"), path(QStringLiteral("on/d.jpg"))}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Tagged 1 photo with 'beach', 'New One'\n"));
+    QVERIFY(tagsOf(QStringLiteral("on/d.jpg")).contains(QStringLiteral("beach")));
+    QVERIFY(tagsOf(QStringLiteral("on/d.jpg")).contains(QStringLiteral("New One")));
+    QVERIFY(!tagsOf(QStringLiteral("on/d.jpg")).contains(QStringLiteral("seaside")));
+    // Implications apply: sunset -> people, then tagging a.jpg with sunset adds people.
+    {
+        Database db;
+        QVERIFY(db.open(dbPath(), QStringLiteral("imply")));
+        db.addImplication(m_sunset, m_people);
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("imply"));
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("sunset"), QStringLiteral("--paths"), path(QStringLiteral("on/a.jpg"))}, &out), cli::kExitMatches);
+    QVERIFY(tagsOf(QStringLiteral("on/a.jpg")).contains(QStringLiteral("people")));
+    QVERIFY(tagsOf(QStringLiteral("on/sub/c.jpg")).contains(QStringLiteral("people")));
+    QVERIFY(archived(QStringLiteral("ha"), QStringLiteral("people")));
+}
+
+void TestCli::tagRefusesBadNames()
+{
+    seedLibrary();
+    QString out, err;
+    const QString b = path(QStringLiteral("on/b.jpg"));
+    for (const QString &reserved : {QStringLiteral("_auto:x"), QStringLiteral("_album:x"), QStringLiteral("_system:x")}) {
+        QCOMPARE(run({QStringLiteral("tag"), reserved, QStringLiteral("--paths"), b}, &out, &err), cli::kExitNoMatches);
+        QVERIFY2(err.contains(QStringLiteral("omapic: '%1' is reserved\n").arg(reserved)), qPrintable(err));
+        QVERIFY(out.isEmpty());
+    }
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("Trip"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(err, QStringLiteral("omapic: 'Trip' is an album; albums have their own commands\n"));
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("favorites"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitNoMatches);
+    QVERIFY(err.contains(QStringLiteral("'favorites' is an album")));
+    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("Trip"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitNoMatches);
+    QVERIFY(err.contains(QStringLiteral("'Trip' is an album")));
+    // One bad name among good ones: every bad one reported, nothing written.
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("good"), QStringLiteral("Trip"), QStringLiteral("_auto:z"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitNoMatches);
+    QVERIFY(err.contains(QStringLiteral("'Trip' is an album")));
+    QVERIFY(err.contains(QStringLiteral("'_auto:z' is reserved")));
+    QVERIFY(!tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("good")));
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("good")}, &out, &err), cli::kExitUsage); // the tag was never created
+    // untag: the tag must exist and not be automatic.
+    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("nosuch"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(err, QStringLiteral("omapic: no tag named 'nosuch'\n"));
+    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("seaside"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitMatches); // alias resolves
+    QVERIFY(!tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("beach")));
+}
+
+void TestCli::tagUnknownPathWritesNothing()
+{
+    seedLibrary();
+    QString out, err;
+    const QString b = path(QStringLiteral("on/b.jpg"));
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--paths"), b, QStringLiteral("nope.jpg"),
+                  path(QStringLiteral("on"))}, &out, &err), cli::kExitNoMatches);
+    QVERIFY(err.contains(QStringLiteral("omapic: nope.jpg is not in the library\n")));
+    QVERIFY(err.contains(QStringLiteral("omapic: %1 is a directory; use --query with --folder to select photos under it\n").arg(path(QStringLiteral("on")))));
+    QVERIFY(out.isEmpty());
+    QVERIFY(!tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("x")));
+    // A file on disk that the library does not know is still "not in the library".
+    touch(path(QStringLiteral("on/new.jpg")));
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--paths"), path(QStringLiteral("on/new.jpg"))}, &out, &err), cli::kExitNoMatches);
+    QVERIFY(err.contains(QStringLiteral("is not in the library")));
+    // A photo whose file is missing from disk can still be tagged by path.
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--paths"), path(QStringLiteral("on/gone.jpg"))}, &out, &err), cli::kExitMatches);
+    QVERIFY(tagsOf(QStringLiteral("on/gone.jpg")).contains(QStringLiteral("x")));
+}
+
+void TestCli::tagSymlinkedPathResolves()
+{
+    seedLibrary();
+    QString out, err;
+    const QString link = path(QStringLiteral("link"));
+    if (!QFile::link(path(QStringLiteral("on")), link))
+        QSKIP("cannot create a symlink here");
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--paths"), link + QStringLiteral("/b.jpg")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Tagged 1 photo with 'x'\n"));
+    QVERIFY(tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("x")));
+    // A symlink to the file itself.
+    QVERIFY(QFile::link(path(QStringLiteral("on/d.jpg")), path(QStringLiteral("dlink.jpg"))));
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("y"), QStringLiteral("--paths"), path(QStringLiteral("dlink.jpg"))}, &out, &err), cli::kExitMatches);
+    QVERIFY(tagsOf(QStringLiteral("on/d.jpg")).contains(QStringLiteral("y")));
+}
+
+void TestCli::tagFromStdin()
+{
+    seedLibrary();
+    QString out, err;
+    QByteArray text = (path(QStringLiteral("on/b.jpg")) + QStringLiteral("\n\n") + path(QStringLiteral("on/d.jpg")) + QStringLiteral("\r\n")).toUtf8();
+    QBuffer in(&text);
+    QVERIFY(in.open(QIODevice::ReadOnly));
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("piped"), QStringLiteral("--paths"), QStringLiteral("-")}, &out, &err, &in), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Tagged 2 photos with 'piped'\n"));
+    QVERIFY2(err.isEmpty(), qPrintable(err));
+    QVERIFY(tagsOf(QStringLiteral("on/d.jpg")).contains(QStringLiteral("piped")));
+    // NUL-separated, as `query -0` prints it.
+    QByteArray nul = path(QStringLiteral("on/a.jpg")).toUtf8() + '\0' + path(QStringLiteral("on/b.jpg")).toUtf8() + '\0';
+    QBuffer in0(&nul);
+    QVERIFY(in0.open(QIODevice::ReadOnly));
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("nul"), QStringLiteral("--paths"), QStringLiteral("-"), QStringLiteral("-0")}, &out, &err, &in0), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Tagged 2 photos with 'nul'\n"));
+    // A path from stdin may be mixed with arguments.
+    QByteArray one = path(QStringLiteral("on/d.jpg")).toUtf8() + '\n';
+    QBuffer in1(&one);
+    QVERIFY(in1.open(QIODevice::ReadOnly));
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("mix"), QStringLiteral("--paths"), path(QStringLiteral("on/b.jpg")), QStringLiteral("-")}, &out, &err, &in1), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Tagged 2 photos with 'mix'\n"));
+    // Nothing on stdin.
+    QByteArray empty;
+    QBuffer inEmpty(&empty);
+    QVERIFY(inEmpty.open(QIODevice::ReadOnly));
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("none"), QStringLiteral("--paths"), QStringLiteral("-")}, &out, &err, &inEmpty), cli::kExitNoMatches);
+    QCOMPARE(err, QStringLiteral("omapic: no paths given\n"));
+}
+
+void TestCli::tagByQuery()
+{
+    seedLibrary();
+    QString out, err;
+    // query's default scope: b (sunset) only.
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("golden"), QStringLiteral("--query"), QStringLiteral("sunset")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Tagged 1 photo with 'golden'\n"));
+    QVERIFY(tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("golden")));
+    // beach in the default scope: a and b (c collapses as a copy but is tagged
+    // through the content; gone.jpg is missing from disk and skipped; e is
+    // under a disabled folder).
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("shore"), QStringLiteral("--query"), QStringLiteral("beach")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Tagged 2 photos with 'shore'\n"));
+    QVERIFY(err.contains(QStringLiteral("1 matching file is missing from disk")));
+    QVERIFY(tagsOf(QStringLiteral("on/sub/c.jpg")).contains(QStringLiteral("shore")));
+    QVERIFY(!tagsOf(QStringLiteral("off/e.jpg")).contains(QStringLiteral("shore")));
+    QVERIFY(!tagsOf(QStringLiteral("on/gone.jpg")).contains(QStringLiteral("shore")));
+    // --folder reaches a disabled root; --include-disabled widens the default.
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("offbeach"), QStringLiteral("--query"), QStringLiteral("beach"),
+                  QStringLiteral("--folder"), path(QStringLiteral("off"))}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Tagged 1 photo with 'offbeach'\n"));
+    QVERIFY(tagsOf(QStringLiteral("off/e.jpg")).contains(QStringLiteral("offbeach")));
+    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("beach"), QStringLiteral("--query"), QStringLiteral("beach"),
+                  QStringLiteral("--include-disabled")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Removed 'beach' from 3 photos\n"));
+    QVERIFY(!tagsOf(QStringLiteral("off/e.jpg")).contains(QStringLiteral("beach")));
+    // No match: nothing written, exit 1. A bad query or folder: exit 2.
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("never"), QStringLiteral("--query"), QStringLiteral("people sunset")}, &out, &err), cli::kExitNoMatches);
+    QVERIFY2(err.endsWith(QStringLiteral("omapic: no photos match\n")), qPrintable(err)); // after query's own note
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("never")}, &out, &err), cli::kExitUsage); // never created
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--query"), QStringLiteral("(beach")}, &out, &err), cli::kExitUsage);
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--query"), QStringLiteral("beach"),
+                  QStringLiteral("--folder"), path(QStringLiteral("elsewhere"))}, &out, &err), cli::kExitUsage);
+    QVERIFY(err.contains(QStringLiteral("is not a library folder")));
+}
+
+void TestCli::tagDryRun()
+{
+    seedLibrary();
+    QString out, err;
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("planned"), QStringLiteral("--query"), QStringLiteral("beach"), QStringLiteral("--dry-run")}, &out, &err),
+             cli::kExitMatches);
+    QCOMPARE(out, path(QStringLiteral("on/a.jpg")) + QLatin1Char('\n') + path(QStringLiteral("on/b.jpg")) + QLatin1Char('\n'));
+    QVERIFY(!tagsOf(QStringLiteral("on/a.jpg")).contains(QStringLiteral("planned")));
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("planned")}, &out, &err), cli::kExitUsage); // not created
+    // Dry run validates like the real thing.
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("Trip"), QStringLiteral("--paths"), path(QStringLiteral("on/b.jpg")), QStringLiteral("--dry-run")}, &out, &err), cli::kExitNoMatches);
+    QVERIFY(err.contains(QStringLiteral("is an album")));
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--paths"), QStringLiteral("nope.jpg"), QStringLiteral("--dry-run")}, &out, &err), cli::kExitNoMatches);
+    QVERIFY(err.contains(QStringLiteral("is not in the library")));
+    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("beach"), QStringLiteral("--paths"), path(QStringLiteral("on/b.jpg")), QStringLiteral("--dry-run")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, path(QStringLiteral("on/b.jpg")) + QLatin1Char('\n'));
+    QVERIFY(tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("beach")));
+}
+
+void TestCli::untagByPaths()
+{
+    seedLibrary();
+    QString out, err;
+    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("beach"), QStringLiteral("--paths"), path(QStringLiteral("on/a.jpg"))}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Removed 'beach' from 1 photo\n"));
+    QVERIFY(!tagsOf(QStringLiteral("on/a.jpg")).contains(QStringLiteral("beach")));
+    QVERIFY(!tagsOf(QStringLiteral("on/sub/c.jpg")).contains(QStringLiteral("beach"))); // the copy too
+    QVERIFY(!archived(QStringLiteral("ha"), QStringLiteral("beach")));
+    QVERIFY(tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("beach")));         // others untouched
+    // Removing a tag the photo lacks is fine and still counts the photo.
+    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("beach"), QStringLiteral("sunset"), QStringLiteral("--paths"),
+                  path(QStringLiteral("on/a.jpg")), path(QStringLiteral("on/b.jpg"))}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Removed 'beach', 'sunset' from 2 photos\n"));
+    QVERIFY(tagsOf(QStringLiteral("on/b.jpg")).isEmpty());
+}
+
+void TestCli::tagRefusesUnopenableLibrary()
+{
+    QString out, err;
+    const QString b = path(QStringLiteral("on/b.jpg"));
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitLibrary);
+    QVERIFY(err.contains(QStringLiteral("no library exists at")));
+    QVERIFY(!QFile::exists(dbPath())); // never created
+    seedLibrary();
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("rewind_w"));
+        db.setDatabaseName(dbPath());
+        QVERIFY(db.open());
+        QSqlQuery q(db);
+        QVERIFY(q.exec(QStringLiteral("PRAGMA user_version = %1").arg(Database::currentSchemaVersion() - 1)));
+        db.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("rewind_w"));
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitLibrary);
+    QVERIFY(err.contains(QStringLiteral("needs upgrading")));
+}
+
+void TestCli::tagFailsWhileAnotherWriterHoldsTheLock()
+{
+    // Takes about five seconds: the busy timeout.
+    seedLibrary();
+    QSqlDatabase holder = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("holder"));
+    holder.setDatabaseName(dbPath());
+    QVERIFY(holder.open());
+    QSqlQuery hold(holder);
+    QVERIFY(hold.exec(QStringLiteral("BEGIN IMMEDIATE")));
+    QString out, err;
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--paths"), path(QStringLiteral("on/b.jpg"))}, &out, &err), cli::kExitLibrary);
+    QVERIFY2(err.startsWith(QStringLiteral("omapic: could not write to the library at ") + dbPath()), qPrintable(err));
+    QVERIFY(out.isEmpty());
+    QVERIFY(hold.exec(QStringLiteral("ROLLBACK")));
+    hold = QSqlQuery();
+    holder.close();
+    holder = QSqlDatabase();
+    QSqlDatabase::removeDatabase(QStringLiteral("holder"));
+    QVERIFY(!tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("x")));
 }
 
 void TestCli::libraryChoice()

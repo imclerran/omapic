@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <QIODevice>
 #include <QList>
 #include <QString>
 #include <QStringList>
@@ -155,8 +156,9 @@ QString defaultDatabasePath();
 QString libraryPath(const Options &opts);
 
 // Run a headless command against the library libraryPath(opts) names, writing
-// to the streams. Returns the exit code.
-int runHeadless(const Options &opts, QTextStream &out, QTextStream &err);
+// to the streams. `in` is what `-` reads for tag and untag; null means stdin.
+// Returns the exit code.
+int runHeadless(const Options &opts, QTextStream &out, QTextStream &err, QIODevice *in = nullptr);
 
 // Resolve a view/slideshow query to file URLs in gallery order, applying the
 // scope flags and skipping files missing from disk (reported on `err`).
