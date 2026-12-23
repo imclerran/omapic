@@ -144,7 +144,7 @@ Replace, keeping each site's surrounding transaction, progress and model code:
 - `src/libraryworker.cpp:487-489` → `m_db.applyTagToPhoto(pid, tagId);` and delete the `hash` local.
 - `src/libraryworker.cpp:539-540` → `m_db.removeTagFromPhoto(pid, tagId);`
 
-Leave `src/library.cpp:1145-1146` alone: that album path deliberately applies no implications.
+Leave `src/library.cpp:1145-1146` alone: that album path deliberately applies no implications. (The spec's "Shared write logic" names these same sites.)
 
 - [ ] **Step 6: Run the whole suite**
 
@@ -180,7 +180,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 - [ ] **Step 1: Write the failing tests**
 
-Add slots to `TestDatabase` (a new `// Command-line write support` group):
+Add slots to `TestDatabase` (a new `// Command-line write support` group; add `#include <QFile>`, `<QSqlDatabase>` and `<QSqlQuery>` if the file lacks them):
 
 ```cpp
 void TestDatabase::openReadWriteStatuses()

@@ -98,8 +98,10 @@ How the user names the photos to write to:
 - **B. Query only** (`--query <oql>`). One command, natural dry-run. Cost: a
   loose query is a large accident; tagging one file by name means wrapping it
   in OQL.
-- **C. Both.** Positional paths or stdin, or `--query`. Most flexible; about
-  twice the parsing and tests of A.
+- **C. Both.** Paths (arguments or stdin) or `--query`. Most flexible; about
+  twice the parsing and tests of A. The paths were first positional, then
+  moved behind a `--paths` separator so that several tags can be bare words
+  without a reader having to know which words are which.
 
 **Chosen: C**, at the user's request. A was my recommendation for a first step;
 C was preferred for not having to leave the command to do the common bulk
@@ -168,8 +170,8 @@ omapic untag vacation --paths IMG_0012.jpg
   so its exit codes for bad input match the real run's.
 - **`--library`** works as for every other library command.
 
-Help text for both commands ends with: "The gallery shows the change after its
-next rescan or restart."
+The description in both commands' help text ends with: "The gallery shows the
+change after its next rescan or restart."
 
 ### Resolving paths to photos
 
@@ -253,10 +255,12 @@ commit reports.
 ### Shared write logic in `Database`
 
 Add two `Database` methods that do the per-photo work currently inlined in
-`Library::addTagToPhotos`, `LibraryWorker::addTagToPhotos`,
-`Library::removeTagFromPhotos` and `LibraryWorker::removeTagFromPhotos`. The
-four call sites call them inside their existing transactions and keep their
-own progress reporting, model updates and sidecar queueing. Behaviour of the
+`Library` (`addTagToPhotos`, `removeTag`, `removeTagFromPhotos`),
+`LibraryWorker` (`addTagToPhotos`, `removeTagFromPhotos`, the import path's
+tag linking) and `Database::applyTagRecorded`. Every call site calls them
+inside its existing transaction and keeps its own progress reporting, model
+updates and sidecar queueing. The album path in `Library` that deliberately
+applies no implications is left alone. Behaviour of the
 app does not change; the existing app tests must stay green.
 
 ### Opening for writing
@@ -286,7 +290,7 @@ bash, zsh and fish scripts gain `tag` and `untag`:
 ### Documentation
 
 README "Command line" section: a short "Writing tags" subsection with the two
-forms, the pipe from `query -0`, `--dry-run`, the note that the gallery shows
+forms, the pipe from `query` (and `-0`), `--dry-run`, the note that the gallery shows
 changes after a rescan or restart, and the note that album names are refused
 because albums and favourites get their own commands.
 
@@ -317,7 +321,8 @@ because albums and favourites get their own commands.
 - `--dry-run` lists paths and writes nothing; does not create the tag.
 - new tag created; alias resolves; `_auto:`, `_album:` and `_system:` names
   refused; a name matching an album (and `Favorites`) refused by both
-  commands, nothing written; untag unknown tag; untag automatic tag refused.
+  commands, nothing written; untag unknown tag (an automatic tag is reachable
+  only through its reserved `_auto:` name, which the reserved check covers).
 - every copy of the content is tagged; implications applied; archive row
   present after tag and gone after untag.
 - older-schema library refused with the existing message, nothing written.
@@ -340,5 +345,4 @@ because albums and favourites get their own commands.
 - The exact `omapic: …` wording where this document does not fix it, matching
   the tone of the existing messages.
 - Sanitising the `untag` name the way `ensureTag` sanitises for `tag`, so
-  `a|b` finds `a/b` in both directions; refusing an empty or whitespace-only
-  name as a usage error.
+  `a|b` finds `a/b` in both directions.
