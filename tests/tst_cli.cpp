@@ -65,6 +65,7 @@ private slots:
     void tagByPaths();
     void tagNamesResolveAndDedupe();
     void tagRefusesBadNames();
+    void tagNamesAreSanitisedLikeTheGallery();
     void tagUnknownPathWritesNothing();
     void tagSymlinkedPathResolves();
     void tagFromStdin();
@@ -1061,6 +1062,30 @@ void TestCli::tagRefusesBadNames()
     QCOMPARE(err, QStringLiteral("omapic: no tag named 'nosuch'\n"));
     QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("seaside"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitMatches); // alias resolves
     QVERIFY(!tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("beach")));
+}
+
+void TestCli::tagNamesAreSanitisedLikeTheGallery()
+{
+    seedLibrary();
+    QString out, err;
+    const QString b = path(QStringLiteral("on/b.jpg"));
+    // The gallery stores `a|b` as `a/b` (| is the sidecar hierarchy separator)
+    // and straight quotes as typographic ones; the CLI must look names up the
+    // same way, so what `tag` accepts, `untag` finds.
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("a|b"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Tagged 1 photo with 'a/b'\n"));
+    QVERIFY(tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("a/b")));
+    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("a|b"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitMatches);
+    QVERIFY2(err.isEmpty(), qPrintable(err));
+    QVERIFY(!tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("a/b")));
+    // Two spellings of one stored name collapse before the write.
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x|y"), QStringLiteral("x/y"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Tagged 1 photo with 'x/y'\n"));
+    // Straight quotes round-trip through the typographic form.
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("\"Best\" shots"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QString::fromUtf8("Tagged 1 photo with '\u201cBest\u201d shots'\n"));
+    QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("\"Best\" shots"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitMatches);
+    QVERIFY(!tagsOf(QStringLiteral("on/b.jpg")).contains(QString::fromUtf8("\u201cBest\u201d shots")));
 }
 
 void TestCli::tagUnknownPathWritesNothing()

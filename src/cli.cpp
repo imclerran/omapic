@@ -842,7 +842,9 @@ int resolveWriteTags(const Options &opts, Database &db, QTextStream &err, QList<
     const bool removing = opts.command == Command::Untag;
     bool bad = false;
     for (const QString &raw : opts.tags) {
-        const QString name = raw.simplified();
+        // As the gallery stores it, so `a|b` and `a/b` are one name to tag,
+        // untag and the summary alike.
+        const QString name = Database::sanitizeTagName(raw);
         if (Database::isReservedTagName(name)) {
             err << "omapic: '" << raw << "' is reserved\n";
             bad = true;

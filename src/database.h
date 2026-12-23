@@ -114,6 +114,10 @@ public:
     // True for a name in any internal namespace (_auto:, _album:, _system:),
     // case-insensitively after trimming: never a name a user may give a tag.
     static bool isReservedTagName(const QString &name);
+    // The stored form of a typed tag name, as ensureTag stores it: `|` → `/`,
+    // straight quotes → typographic, whitespace simplified. Lookups that must
+    // find what ensureTag created (the command line's untag) go through this.
+    static QString sanitizeTagName(const QString &name);
     QString tagName(int tagId);                    // current name, empty if unknown
     void renameTag(int tagId, const QString &newName);
     bool linkPhotoTag(int photoId, int tagId);

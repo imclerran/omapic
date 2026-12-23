@@ -2298,6 +2298,11 @@ int Database::ensureTag(const QString &rawName)
     return -1;
 }
 
+QString Database::sanitizeTagName(const QString &name)
+{
+    return sanitizeName(name);
+}
+
 bool Database::isReservedTagName(const QString &name)
 {
     const QString t = name.trimmed();
