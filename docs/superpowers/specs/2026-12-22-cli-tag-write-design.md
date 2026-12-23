@@ -188,9 +188,9 @@ whole command (first bad name reported, or all of them, builder's choice),
 exit 1, nothing written.
 
 - `tag`: each name goes through `Database::ensureTag`, so it is sanitised,
-  aliases resolve, and a missing tag is created, as in the app. A name
-  `ensureTag` refuses (the `_auto:` namespace) is an error:
-  `omapic: '<name>' is reserved for automatic tags`, exit 1. On `--dry-run`
+  aliases resolve, and a missing tag is created, as in the app. A name in
+  the `_auto:` namespace is refused like the other internal prefixes (below):
+  `omapic: '<name>' is reserved`, exit 1. On `--dry-run`
   no tag is created; names are checked for the reserved namespaces and album
   collisions only. The summary line uses each name as it ended up in the
   library (sanitised, or the alias target's name). Because a missing tag is
