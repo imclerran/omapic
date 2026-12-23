@@ -42,6 +42,7 @@ const CommandName kCommands[] = {
     {"view", Command::View},
     {"slideshow", Command::Slideshow},
     {"completion", Command::Completion},
+    {"folders", Command::Folders},
 };
 
 // Which commands an option belongs to.
@@ -51,10 +52,11 @@ enum Scope : unsigned {
     View_ = 1u << int(Command::View),
     Slideshow_ = 1u << int(Command::Slideshow),
     Predicates_ = 1u << int(Command::Predicates),
+    Folders_ = 1u << int(Command::Folders),
     WithQuery = Query_ | View_ | Slideshow_,
     Gui = View_ | Slideshow_,
     Names = (1u << int(Command::Tags)) | (1u << int(Command::Albums)) | (1u << int(Command::Categories)),
-    WithLibrary = WithQuery | Names, // every command that reads the library
+    WithLibrary = WithQuery | Names | Folders_, // every command that reads the library
 };
 
 struct OptionSpec {
@@ -71,17 +73,18 @@ const OptionSpec kOptions[] = {
     // scripts pass the line's --library along with every list they fetch.
     {"library", 0, true, WithLibrary | Predicates_, "path", "The library to read (default: $OMAPIC_LIBRARY, else the gallery's)."},
     {"count", 0, false, Query_, "", "Print only the number of matches."},
-    {"counts", 0, false, Names, "", "Print each name, a tab, and its number of photos."},
-    {"tsv", 0, false, Names | Predicates_, "", "Tab-separated: name, photos, then a tag's category or an album's kind (predicates: name, description)."},
-    {"json", 0, false, Query_ | Names, "", "Print an indented JSON array of objects."},
-    {"jsonl", 0, false, Query_ | Names, "", "Print one compact JSON object per line."},
+    {"counts", 0, false, Names | Folders_, "", "Print each name, a tab, and its number of photos."},
+    {"tsv", 0, false, Names | Predicates_ | Folders_, "", "Tab-separated: name, photos, then a tag's category or an album's kind (predicates: name, description; folders: enabled or disabled)."},
+    {"json", 0, false, Query_ | Names | Folders_, "", "Print an indented JSON array of objects."},
+    {"jsonl", 0, false, Query_ | Names | Folders_, "", "Print one compact JSON object per line."},
     {"0", '0', false, Query_, "", "Separate paths with NUL instead of newline (for xargs -0)."},
     {"explain", 0, false, Query_, "", "Print how the query was read instead of matches (exit 0 when it parses)."},
     {"strict", 0, false, WithQuery, "", "Refuse a reading that depends on your tag names or a broken smart album."},
     {"sort", 0, true, WithQuery, "name|date|tags", "Order, as the gallery sorts: name (default), date, tags."},
     {"reverse", 0, false, WithQuery, "", "Reverse the order."},
     {"all-copies", 0, false, WithQuery | Names, "", "Keep duplicate copies of the same content."},
-    {"include-disabled", 0, false, WithQuery | Names, "", "Include photos under disabled folders."},
+    {"include-disabled", 0, false, WithQuery | Names, "", "Include photos under disabled folders (no further effect with --folder)."},
+    {"folder", 0, true, WithQuery | Names, "path", "Only photos under this library folder (a root, or a directory under one); repeatable, searched even when disabled."},
     {"fullscreen", 0, false, Gui, "", "Open full screen."},
     {"interval", 0, true, Slideshow_, "S", "Seconds per photo (default 4)."},
     {"shuffle", 0, false, Slideshow_, "", "Shuffle the photos."},
@@ -637,7 +640,7 @@ bool isSubcommand(const QString &arg)
 bool isHeadless(Command c)
 {
     return c == Command::Query || c == Command::Tags || c == Command::Albums || c == Command::Categories
-        || c == Command::Predicates || c == Command::Completion;
+        || c == Command::Predicates || c == Command::Completion || c == Command::Folders;
 }
 
 Command commandFor(const QString &arg)
@@ -753,6 +756,12 @@ Options parse(const QStringList &args)
             o.allCopies = true;
         } else if (n == QLatin1String("include-disabled")) {
             o.includeDisabled = true;
+        } else if (n == QLatin1String("folder")) {
+            if (value.isEmpty()) {
+                o.error = QStringLiteral("--folder needs a path");
+                return o;
+            }
+            o.folders.append(value);
         } else if (n == QLatin1String("fullscreen")) {
             o.fullscreen = true;
         } else if (n == QLatin1String("interval")) {
@@ -827,6 +836,7 @@ QString usage(Command command)
               "       omapic query [options] '<query>'     list the photos matching an OQL query\n"
               "       omapic tags | albums | categories    list names, one per line\n"
               "       omapic predicates [is]               list the query predicates (is: values)\n"
+              "       omapic folders                       list the library's root folders\n"
               "       omapic view [options] '<query>'      open the matches in the viewer\n"
               "       omapic slideshow [options] '<query>' play the matches as a slideshow\n"
               "       omapic completion zsh|bash|fish      print a shell completion script\n"
@@ -873,6 +883,11 @@ QString usage(Command command)
         ts << "List the query predicate keys (album:, cat:, is:), or with `is` the values\n"
               "is: takes, one per line; --tsv adds a description. The completion scripts\n"
               "fetch these as you type, so they never go stale. No library is read.\n";
+        break;
+    case Command::Folders:
+        ts << "List the library's root folders, one path per line, enabled or not. Counts\n"
+              "(--counts, --tsv, --json, --jsonl) are every photo under the folder, as\n"
+              "Settings > Library shows them.\n";
         break;
     case Command::View: ts << "Open the matching photos in the viewer.\n"; break;
     case Command::Slideshow:

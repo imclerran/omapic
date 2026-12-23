@@ -188,6 +188,10 @@ void TestCli::dispatchRecognisesSubcommandsOnly()
     QVERIFY(cli::isSubcommand(QStringLiteral("completion")));
     QVERIFY(!cli::isSubcommand(QStringLiteral("./completion")));
     QVERIFY(cli::isHeadless(cli::Command::Completion));
+    QVERIFY(cli::isSubcommand(QStringLiteral("folders")));
+    QVERIFY(!cli::isSubcommand(QStringLiteral("./folders")));
+    QCOMPARE(cli::parse({QStringLiteral("folders")}).command, cli::Command::Folders);
+    QVERIFY(cli::isHeadless(cli::Command::Folders));
     QVERIFY(!cli::isSubcommand(QStringLiteral("./query")));
     QVERIFY(!cli::isSubcommand(QStringLiteral("--")));
     QVERIFY(!cli::isSubcommand(QStringLiteral("photo.jpg")));
@@ -289,6 +293,21 @@ void TestCli::parseValidatesOptions()
     // The old --loop and --no-crossfade are plain unknown options now.
     QVERIFY(cli::parse({QStringLiteral("slideshow"), QStringLiteral("--loop"), QStringLiteral("x")}).error.contains(QStringLiteral("Unknown option --loop")));
     QVERIFY(cli::parse({QStringLiteral("slideshow"), QStringLiteral("--no-crossfade"), QStringLiteral("x")}).error.contains(QStringLiteral("Unknown option --no-crossfade")));
+    // --folder: repeatable, both spellings, query commands and name lists only.
+    {
+        const cli::Options o = cli::parse({QStringLiteral("query"), QStringLiteral("--folder"), QStringLiteral("/a"),
+                                           QStringLiteral("--folder=/b"), QStringLiteral("x")});
+        QVERIFY(o.error.isEmpty());
+        QCOMPARE(o.folders, (QStringList{QStringLiteral("/a"), QStringLiteral("/b")}));
+    }
+    QVERIFY(cli::parse({QStringLiteral("tags"), QStringLiteral("--folder"), QStringLiteral("/a")}).error.isEmpty());
+    QVERIFY(cli::parse({QStringLiteral("slideshow"), QStringLiteral("--folder"), QStringLiteral("/a"), QStringLiteral("x")}).error.isEmpty());
+    QVERIFY(!cli::parse({QStringLiteral("query"), QStringLiteral("x"), QStringLiteral("--folder")}).error.isEmpty()); // needs a value
+    QVERIFY(!cli::parse({QStringLiteral("predicates"), QStringLiteral("--folder"), QStringLiteral("/a")}).error.isEmpty());
+    QVERIFY(!cli::parse({QStringLiteral("folders"), QStringLiteral("--folder"), QStringLiteral("/a")}).error.isEmpty());
+    QVERIFY(!cli::parse({QStringLiteral("folders"), QStringLiteral("--include-disabled")}).error.isEmpty());
+    QVERIFY(!cli::parse({QStringLiteral("folders"), QStringLiteral("x")}).error.isEmpty()); // takes no arguments
+    QVERIFY(cli::parse({QStringLiteral("folders"), QStringLiteral("--tsv"), QStringLiteral("--library=/l")}).error.isEmpty());
     // A usage error exits 2 and prints the usage.
     QString err;
     QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--bogus"), QStringLiteral("x")}, nullptr, &err), cli::kExitUsage);
@@ -308,6 +327,8 @@ void TestCli::helpAndUsage()
     QVERIFY(out.contains(QStringLiteral("--loop-videos")));
     QVERIFY(!out.contains(QStringLiteral("--no-crossfade")));
     QVERIFY(cli::usage().contains(QStringLiteral("omapic -- query")));
+    QVERIFY(cli::usage().contains(QStringLiteral("omapic folders")));
+    QVERIFY(cli::usage(cli::Command::Query).contains(QStringLiteral("--folder <path>")));
 }
 
 void TestCli::queryListsMatchesInGalleryOrder()
