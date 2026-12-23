@@ -36,6 +36,13 @@ private slots:
     void applyTagToPhotoLinksEveryCopyArchivesAndImplies();
     void removeTagFromPhotoUnlinksCopiesAndKeepsSharedArchive();
 
+    // Command-line write support
+    void openReadWriteStatuses();
+    void beginImmediateTransactionFailsWhileLocked();
+    void isReservedTagNameCoversEveryInternalPrefix();
+    void albumIdByDisplayNameFindsAlbumsOnly();
+    void photoIdByPathIsExact();
+
     // Albums (reserved tag category)
     void favoritesAlbumExistsAndSortsFirst();
     void createAlbumReusesByNameAndRejectsBlank();
@@ -291,6 +298,130 @@ void TestDatabase::removeTagFromPhotoUnlinksCopiesAndKeepsSharedArchive()
     m_db->applyContentTags(z, QStringLiteral("h3"));
     QVERIFY(m_db->photoTagIds(z).contains(beach)); // y kept the archive alive
     Q_UNUSED(y);
+}
+
+// --- Command-line write support ---------------------------------------------
+
+void TestDatabase::openReadWriteStatuses()
+{
+    QTemporaryDir dir;
+    const QString file = dir.filePath(QStringLiteral("lib.db"));
+    {
+        Database db;
+        QCOMPARE(db.openReadWrite(file, QStringLiteral("rw_missing")), Database::OpenStatus::CannotOpen);
+        QVERIFY(!QFile::exists(file)); // never created
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("rw_missing"));
+    {
+        Database db;
+        QVERIFY(db.open(file, QStringLiteral("rw_seed")));
+        db.ensureTag(QStringLiteral("beach"));
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("rw_seed"));
+    auto setVersion = [&](int v) {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("rw_ver"));
+        db.setDatabaseName(file);
+        QVERIFY(db.open());
+        QSqlQuery q(db);
+        QVERIFY(q.exec(QStringLiteral("PRAGMA user_version = %1").arg(v)));
+        db.close();
+        db = QSqlDatabase();
+        QSqlDatabase::removeDatabase(QStringLiteral("rw_ver"));
+    };
+    setVersion(Database::currentSchemaVersion() - 1);
+    {
+        Database db;
+        QCOMPARE(db.openReadWrite(file, QStringLiteral("rw_old")), Database::OpenStatus::SchemaOlder);
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("rw_old"));
+    setVersion(Database::currentSchemaVersion() + 1);
+    {
+        Database db;
+        QCOMPARE(db.openReadWrite(file, QStringLiteral("rw_new")), Database::OpenStatus::SchemaNewer);
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("rw_new"));
+    setVersion(Database::currentSchemaVersion());
+    {
+        Database db;
+        QCOMPARE(db.openReadWrite(file, QStringLiteral("rw_ok")), Database::OpenStatus::Ok);
+        QVERIFY(db.favoritesTagId() >= 0);               // reserved ids resolved
+        QVERIFY(db.tagIdByName(QStringLiteral("beach")) >= 0);
+        QVERIFY(db.beginImmediateTransaction());
+        const int id = db.ensureTag(QStringLiteral("written"));
+        QVERIFY(id >= 0);
+        QVERIFY(db.commitTransaction());
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("rw_ok"));
+    {
+        Database db;
+        QCOMPARE(db.openReadOnly(file, QStringLiteral("rw_check")), Database::OpenStatus::Ok);
+        QVERIFY(db.tagIdByName(QStringLiteral("written")) >= 0); // persisted
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("rw_check"));
+}
+
+void TestDatabase::beginImmediateTransactionFailsWhileLocked()
+{
+    // Another connection holds the write lock; BEGIN IMMEDIATE gives up after
+    // the busy timeout (5 s) instead of succeeding and blocking on the first
+    // write. This test therefore takes about five seconds.
+    QTemporaryDir dir;
+    const QString file = dir.filePath(QStringLiteral("lib.db"));
+    {
+        Database db;
+        QVERIFY(db.open(file, QStringLiteral("lock_seed")));
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("lock_seed"));
+    QSqlDatabase holder = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("lock_holder"));
+    holder.setDatabaseName(file);
+    QVERIFY(holder.open());
+    QSqlQuery hold(holder);
+    QVERIFY(hold.exec(QStringLiteral("BEGIN IMMEDIATE")));
+    {
+        Database db;
+        QCOMPARE(db.openReadWrite(file, QStringLiteral("lock_try")), Database::OpenStatus::Ok);
+        QVERIFY(!db.beginImmediateTransaction());
+        QVERIFY(!db.lastError().isEmpty());
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("lock_try"));
+    QVERIFY(hold.exec(QStringLiteral("ROLLBACK")));
+    hold = QSqlQuery();
+    holder.close();
+    holder = QSqlDatabase();
+    QSqlDatabase::removeDatabase(QStringLiteral("lock_holder"));
+}
+
+void TestDatabase::isReservedTagNameCoversEveryInternalPrefix()
+{
+    QVERIFY(Database::isReservedTagName(QStringLiteral("_auto:photo")));
+    QVERIFY(Database::isReservedTagName(QStringLiteral("_auto:anything")));
+    QVERIFY(Database::isReservedTagName(QStringLiteral("_album:Trip")));
+    QVERIFY(Database::isReservedTagName(QStringLiteral("_system:Albums")));
+    QVERIFY(Database::isReservedTagName(QStringLiteral("  _ALBUM:x")));
+    QVERIFY(!Database::isReservedTagName(QStringLiteral("beach")));
+    QVERIFY(!Database::isReservedTagName(QStringLiteral("_other:x")));
+    QVERIFY(!Database::isReservedTagName(QStringLiteral("album:Trip")));
+}
+
+void TestDatabase::albumIdByDisplayNameFindsAlbumsOnly()
+{
+    const int trip = m_db->createAlbum(QStringLiteral("Trip"));
+    const int beach = m_db->ensureTag(QStringLiteral("beach"));
+    QCOMPARE(m_db->albumIdByDisplayName(QStringLiteral("Trip")), trip);
+    QCOMPARE(m_db->albumIdByDisplayName(QStringLiteral("trip")), trip);     // case-insensitive
+    QCOMPARE(m_db->albumIdByDisplayName(QStringLiteral(" Trip ")), trip);   // sanitised
+    QCOMPARE(m_db->albumIdByDisplayName(QStringLiteral("Favorites")), m_db->favoritesTagId());
+    QCOMPARE(m_db->albumIdByDisplayName(QStringLiteral("beach")), -1);      // a tag, not an album
+    QCOMPARE(m_db->albumIdByDisplayName(QStringLiteral("nothing")), -1);
+    Q_UNUSED(beach);
+}
+
+void TestDatabase::photoIdByPathIsExact()
+{
+    const int a = m_db->insertPhoto(QStringLiteral("/p/a.jpg"), QStringLiteral("h1"));
+    QCOMPARE(m_db->photoIdByPath(QStringLiteral("/p/a.jpg")), a);
+    QCOMPARE(m_db->photoIdByPath(QStringLiteral("/p/A.jpg")), -1);
+    QCOMPARE(m_db->photoIdByPath(QStringLiteral("/p/")), -1);
 }
 
 // --- Albums -----------------------------------------------------------------

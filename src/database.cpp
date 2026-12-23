@@ -148,6 +148,37 @@ Database::OpenStatus Database::openReadOnly(const QString &path, const QString &
     return OpenStatus::Ok;
 }
 
+Database::OpenStatus Database::openReadWrite(const QString &path, const QString &connectionName)
+{
+    // As openReadOnly: a missing library is not created here.
+    if (path != QStringLiteral(":memory:") && !QFile::exists(path))
+        return OpenStatus::CannotOpen;
+    m_connectionName = connectionName.isEmpty()
+        ? QLatin1String(QSqlDatabase::defaultConnection)
+        : connectionName;
+    m_db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connectionName);
+    m_db.setDatabaseName(path);
+    if (!m_db.open())
+        return OpenStatus::CannotOpen;
+    {
+        QSqlQuery q(m_db);
+        q.exec(QStringLiteral("PRAGMA foreign_keys = ON"));
+        q.exec(QStringLiteral("PRAGMA busy_timeout = 5000"));
+    }
+    const int version = userVersion();
+    if (version > kSchemaVersion) {
+        m_schemaTooNew = true;
+        m_db.close();
+        return OpenStatus::SchemaNewer;
+    }
+    if (version < kSchemaVersion) {
+        m_db.close();
+        return OpenStatus::SchemaOlder;
+    }
+    resolveReservedIds();
+    return OpenStatus::Ok;
+}
+
 int Database::currentSchemaVersion()
 {
     return kSchemaVersion;
@@ -988,9 +1019,24 @@ bool Database::beginTransaction()
     return m_db.transaction();
 }
 
+bool Database::beginImmediateTransaction()
+{
+    QSqlQuery q(m_db);
+    if (!q.exec(QStringLiteral("BEGIN IMMEDIATE"))) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    return true;
+}
+
 bool Database::commitTransaction()
 {
     return m_db.commit();
+}
+
+bool Database::rollbackTransaction()
+{
+    return m_db.rollback();
 }
 
 bool Database::hasColumn(const QString &table, const QString &column)
@@ -1054,6 +1100,15 @@ qint64 Database::sidecarWrittenAt(int photoId)
     if (q.next() && !q.value(0).isNull())
         return q.value(0).toLongLong();
     return -1;
+}
+
+int Database::photoIdByPath(const QString &path)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT id FROM photos WHERE path = ?"));
+    q.addBindValue(path);
+    q.exec();
+    return q.next() ? q.value(0).toInt() : -1;
 }
 
 QString Database::photoPath(int photoId)
@@ -2243,6 +2298,14 @@ int Database::ensureTag(const QString &rawName)
     return -1;
 }
 
+bool Database::isReservedTagName(const QString &name)
+{
+    const QString t = name.trimmed();
+    return t.startsWith(QStringLiteral("_auto:"), Qt::CaseInsensitive)
+        || t.startsWith(kAlbumPrefix, Qt::CaseInsensitive)
+        || t.startsWith(kSystemPrefix, Qt::CaseInsensitive);
+}
+
 int Database::tagIdByName(const QString &name)
 {
     // A typed name never reaches an automatic tag (ensureAutoTags looks its rows
@@ -2890,6 +2953,15 @@ int Database::createAlbum(const QString &name)
         return -1;
     setTagCategory(id, m_albumCategoryId);
     return id;
+}
+
+int Database::albumIdByDisplayName(const QString &name)
+{
+    const QString trimmed = sanitizeName(name);
+    if (trimmed.isEmpty() || m_albumCategoryId < 0)
+        return -1;
+    const int id = tagIdByName(albumStoredName(trimmed));
+    return id >= 0 && tagCategoryId(id) == m_albumCategoryId ? id : -1;
 }
 
 QVector<SmartAlbumInfo> Database::smartAlbums()
