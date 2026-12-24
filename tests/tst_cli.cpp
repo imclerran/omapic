@@ -92,6 +92,7 @@ private slots:
     void completionBashCompletesInsideQuotes();
     void completionBashFolderValues();
     void completionBashTagWords();
+    void completionBashCategoryWords();
     void completionBashInsertsThroughReadline();
     void completionFish();
     void resolveMediaForView();
@@ -1771,7 +1772,9 @@ void TestCli::completionCommand()
                                     QStringLiteral("include-disabled"), QStringLiteral("loop-videos"),
                                     QStringLiteral("library"), QStringLiteral("tsv"), QStringLiteral("album:"),
                                     QStringLiteral("cat:"), QStringLiteral("predicates"), QStringLiteral("date"),
-                                    QStringLiteral("tag"), QStringLiteral("untag"), QStringLiteral("dry-run"), QStringLiteral("paths")})
+                                    QStringLiteral("tag"), QStringLiteral("untag"), QStringLiteral("dry-run"), QStringLiteral("paths"),
+                                    QStringLiteral("categorize"), QStringLiteral("uncategorize"), QStringLiteral("category"),
+                                    QStringLiteral("no-create"), QStringLiteral("force"), QStringLiteral("color")})
             QVERIFY2(script.contains(word), qPrintable(shell + QStringLiteral(" lacks ") + word));
         // The is: values are fetched from `omapic predicates is` as you type, never
         // baked into the script, so an installed script can't go stale on them.
@@ -1789,6 +1792,40 @@ void TestCli::completionCommand()
     // A category's third --tsv field is its colour slot, described as such.
     QVERIFY(zsh.contains(QStringLiteral("slot $extra")));
     QVERIFY(fish.contains(QStringLiteral("slot $f[3]")));
+    // The category commands: tag names, category names, and the sub-verbs.
+    QVERIFY(zsh.contains(QStringLiteral("_omapic_category_word")));
+    QVERIFY(zsh.contains(QStringLiteral("'--category=[")));
+    QVERIFY(fish.contains(QStringLiteral("-l category -x -a '(__omapic_names categories)'")));
+    QVERIFY(fish.contains(QStringLiteral("__omapic_category_verb")));
+    QVERIFY(fish.contains(QStringLiteral("__omapic_category_name")));
+}
+
+void TestCli::completionBashCategoryWords()
+{
+    QString why;
+    const QString file = bashCompletionFile(&why);
+    if (file.isEmpty())
+        QSKIP(qPrintable(why));
+    seedLibrary();
+    auto complete = [&](const QStringList &words) { return completeBash(file, words); };
+    QVERIFY(complete({QStringLiteral("omapic"), QStringLiteral("categ")}).contains(QStringLiteral("categorize")));
+    QVERIFY(complete({QStringLiteral("omapic"), QStringLiteral("categ")}).contains(QStringLiteral("category")));
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("categorize"), QStringLiteral("sun")}), QStringList{QStringLiteral("sunset")});
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("uncategorize"), QStringLiteral("beach"), QStringLiteral("peo")}), QStringList{QStringLiteral("people")});
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("categorize"), QStringLiteral("x"), QStringLiteral("--category"), QStringLiteral("Pl")}), QStringList{QStringLiteral("Place")});
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("categorize"), QStringLiteral("x"), QStringLiteral("--category"), QStringLiteral("="), QStringLiteral("Pl")}), QStringList{QStringLiteral("Place")});
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("category"), QStringLiteral("")}), QStringList({QStringLiteral("create"), QStringLiteral("rename"), QStringLiteral("color"), QStringLiteral("delete")}));
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("category"), QStringLiteral("re")}), QStringList{QStringLiteral("rename")});
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("category"), QStringLiteral("rename"), QStringLiteral("Pl")}), QStringList{QStringLiteral("Place")});
+    QCOMPARE(complete({QStringLiteral("omapic"), QStringLiteral("category"), QStringLiteral("delete"), QStringLiteral("")}), QStringList{QStringLiteral("Place")});
+    QVERIFY(complete({QStringLiteral("omapic"), QStringLiteral("category"), QStringLiteral("create"), QStringLiteral("")}).isEmpty());
+    QVERIFY(complete({QStringLiteral("omapic"), QStringLiteral("category"), QStringLiteral("rename"), QStringLiteral("Place"), QStringLiteral("")}).isEmpty());
+    const QStringList opts = complete({QStringLiteral("omapic"), QStringLiteral("category"), QStringLiteral("--")});
+    QVERIFY(opts.contains(QStringLiteral("--force")) && opts.contains(QStringLiteral("--color")) && opts.contains(QStringLiteral("--dry-run")));
+    QVERIFY(!opts.contains(QStringLiteral("--paths")));
+    const QStringList copts = complete({QStringLiteral("omapic"), QStringLiteral("categorize"), QStringLiteral("--")});
+    QVERIFY(copts.contains(QStringLiteral("--category")) && copts.contains(QStringLiteral("--no-create")));
+    QVERIFY(!copts.contains(QStringLiteral("--paths")));
 }
 
 void TestCli::completionBashTagWords()
