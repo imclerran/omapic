@@ -127,7 +127,9 @@ _omapic_names() {
     [[ -z $name ]] && continue
     desc="$count photo"
     (( count != 1 )) && desc+=s
-    [[ -n $extra ]] && desc="$extra, $desc"
+    if [[ -n $extra ]]; then
+      [[ $kind == categories ]] && desc="slot $extra, $desc" || desc="$extra, $desc"
+    fi
     entries+=( "${name//:/\\:}:$desc" )
   done < <(omapic $kind --tsv "${pass[@]}" 2>/dev/null)
   _describe -t $kind ${kind%s} entries
@@ -594,7 +596,9 @@ function __omapic_names --argument-names kind prefix
         test -n "$f[1]"; or continue
         set -l desc "$f[2] photos"
         test "$f[2]" = 1; and set desc "1 photo"
-        test -n "$f[3]"; and set desc "$f[3], $desc"
+        if test -n "$f[3]"
+            test "$kind" = categories; and set desc "slot $f[3], $desc"; or set desc "$f[3], $desc"
+        end
         printf '%s%s\t%s\n' "$prefix" "$f[1]" "$desc"
     end
 end

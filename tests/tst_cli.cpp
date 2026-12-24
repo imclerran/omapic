@@ -832,7 +832,7 @@ void TestCli::listCommandCounts()
     QCOMPARE(run({QStringLiteral("albums"), QStringLiteral("--tsv")}, &out), cli::kExitMatches);
     QCOMPARE(out, QStringLiteral("Beachy\t1\tsmart album\nFavorites\t1\talbum\nTrip\t1\talbum\n"));
     QCOMPARE(run({QStringLiteral("categories"), QStringLiteral("--tsv")}, &out), cli::kExitMatches);
-    QCOMPARE(out, QStringLiteral("Place\t1\n"));
+    QCOMPARE(out, QStringLiteral("Place\t1\t0\n")); // name, count, colour slot
     // The plain list is unchanged by the scope flags.
     QCOMPARE(run({QStringLiteral("tags"), QStringLiteral("--include-disabled")}, &out), cli::kExitMatches);
     QCOMPARE(out, QStringLiteral("beach\nParis\npeople\nsunset\n"));
@@ -881,7 +881,7 @@ void TestCli::listCommandJson()
     QCOMPARE(run({QStringLiteral("categories"), QStringLiteral("--json")}, &out), cli::kExitMatches);
     const QJsonArray cats = QJsonDocument::fromJson(out.toUtf8()).array();
     QCOMPARE(cats.size(), 1);
-    QCOMPARE(cats.first().toObject(), (QJsonObject{{QStringLiteral("name"), QStringLiteral("Place")}, {QStringLiteral("count"), 1}}));
+    QCOMPARE(cats.first().toObject(), (QJsonObject{{QStringLiteral("name"), QStringLiteral("Place")}, {QStringLiteral("count"), 1}, {QStringLiteral("color"), 0}}));
 }
 
 void TestCli::listCommandsFolderScope()
@@ -1483,6 +1483,9 @@ void TestCli::completionCommand()
     QVERIFY(fish.contains(QStringLiteral("-l query -x -a '(__omapic_query_words)'")));
     QVERIFY(fish.contains(QStringLiteral("__omapic_before_paths")));
     QVERIFY(!fish.contains(QStringLiteral("'__omapic_sub tag' -f\n")));
+    // A category's third --tsv field is its colour slot, described as such.
+    QVERIFY(zsh.contains(QStringLiteral("slot $extra")));
+    QVERIFY(fish.contains(QStringLiteral("slot $f[3]")));
 }
 
 void TestCli::completionBashTagWords()

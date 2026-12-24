@@ -490,7 +490,7 @@ void printJson(const QVector<QJsonObject> &objects, Output format, QTextStream &
 struct NameRow {
     QString name;
     int count = 0;
-    QString extra; // --tsv's third field: a tag's category, an album's kind
+    QString extra; // --tsv's third field: a tag's category, an album's kind, a category's colour slot
     QJsonObject json;
 };
 
@@ -605,15 +605,24 @@ QVector<NameRow> nameRows(const Options &opts, Database &db, const QStringList &
         }
         break;
     }
-    case Command::Categories:
+    case Command::Categories: {
+        // The colour slot indexes the active theme's palette; shown so a slot can
+        // be chosen for `category color` knowingly.
+        QHash<int, int> slotById;
+        for (const CategoryInfo &c : db.loadCategories())
+            slotById.insert(c.id, c.colorSlot);
         for (const QString &n : vocab.names(oql::NameKind::Category)) {
             NameRow r;
             r.name = n;
-            r.count = byCategory.value(vocab.resolve(oql::NameKind::Category, oql::foldName(n)));
-            r.json = {{QStringLiteral("name"), n}, {QStringLiteral("count"), r.count}};
+            const int id = vocab.resolve(oql::NameKind::Category, oql::foldName(n));
+            r.count = byCategory.value(id);
+            const int slot = slotById.value(id, 0);
+            r.extra = QString::number(slot);
+            r.json = {{QStringLiteral("name"), n}, {QStringLiteral("count"), r.count}, {QStringLiteral("color"), slot}};
             rows.append(r);
         }
         break;
+    }
     default:
         break;
     }
@@ -645,12 +654,8 @@ int runNameList(const Options &opts, Database &db, const QStringList &scope, QTe
             out << r.name << '\t' << r.count << '\n';
         break;
     case Output::Tsv:
-        for (const NameRow &r : rows) {
-            out << r.name << '\t' << r.count;
-            if (opts.command != Command::Categories)
-                out << '\t' << r.extra;
-            out << '\n';
-        }
+        for (const NameRow &r : rows)
+            out << r.name << '\t' << r.count << '\t' << r.extra << '\n';
         break;
     default: {
         QString last;
