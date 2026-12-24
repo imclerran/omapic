@@ -100,6 +100,7 @@ struct Options {
     bool readStdin = false;
     bool nulInput = false;
     bool dryRun = false;
+    bool noCreate = false; // tag, categorize: refuse to create a missing tag or category
     Output output = Output::Plain;
     bool explain = false;
     // Refuse any reading that depended on the library's names (every oql::Note)

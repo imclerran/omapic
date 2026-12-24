@@ -71,6 +71,7 @@ private slots:
     void tagFromStdin();
     void tagByQuery();
     void tagDryRun();
+    void tagNoCreate();
     void untagByPaths();
     void tagRefusesUnopenableLibrary();
     void tagFailsWhileAnotherWriterHoldsTheLock();
@@ -1201,6 +1202,9 @@ void TestCli::tagDryRun()
     QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("planned"), QStringLiteral("--query"), QStringLiteral("beach"), QStringLiteral("--dry-run")}, &out, &err),
              cli::kExitMatches);
     QCOMPARE(out, path(QStringLiteral("on/a.jpg")) + QLatin1Char('\n') + path(QStringLiteral("on/b.jpg")) + QLatin1Char('\n'));
+    QCOMPARE(err, QStringLiteral("omapic: 1 matching file is missing from disk and skipped\n" // query's own note, as always
+                                 "omapic: would create tag 'planned'\n"
+                                 "omapic: would tag 2 photos with 'planned'\n"));
     QVERIFY(!tagsOf(QStringLiteral("on/a.jpg")).contains(QStringLiteral("planned")));
     QCOMPARE(run({QStringLiteral("query"), QStringLiteral("planned")}, &out, &err), cli::kExitUsage); // not created
     // Dry run validates like the real thing.
@@ -1208,9 +1212,35 @@ void TestCli::tagDryRun()
     QVERIFY(err.contains(QStringLiteral("is an album")));
     QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("x"), QStringLiteral("--paths"), QStringLiteral("nope.jpg"), QStringLiteral("--dry-run")}, &out, &err), cli::kExitNoMatches);
     QVERIFY(err.contains(QStringLiteral("is not in the library")));
+    // An existing name gets no create line; a new one beside it does.
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("beach"), QStringLiteral("fresh"), QStringLiteral("--paths"), path(QStringLiteral("on/b.jpg")), QStringLiteral("--dry-run")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(err, QStringLiteral("omapic: would create tag 'fresh'\n"
+                                 "omapic: would tag 1 photo with 'beach', 'fresh'\n"));
     QCOMPARE(run({QStringLiteral("untag"), QStringLiteral("beach"), QStringLiteral("--paths"), path(QStringLiteral("on/b.jpg")), QStringLiteral("--dry-run")}, &out, &err), cli::kExitMatches);
     QCOMPARE(out, path(QStringLiteral("on/b.jpg")) + QLatin1Char('\n'));
+    QCOMPARE(err, QStringLiteral("omapic: would remove 'beach' from 1 photo\n"));
     QVERIFY(tagsOf(QStringLiteral("on/b.jpg")).contains(QStringLiteral("beach")));
+}
+
+void TestCli::tagNoCreate()
+{
+    seedLibrary();
+    QString out, err;
+    const QString b = path(QStringLiteral("on/b.jpg"));
+    // Existing names (an alias counts) write as usual.
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("seaside"), QStringLiteral("people"), QStringLiteral("--no-create"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Tagged 1 photo with 'beach', 'people'\n"));
+    // A missing name is refused like untag refuses it; every missing name listed; nothing written.
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("people"), QStringLiteral("nope"), QStringLiteral("nada"), QStringLiteral("--no-create"), QStringLiteral("--paths"), path(QStringLiteral("on/d.jpg"))}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(err, QStringLiteral("omapic: no tag named 'nope'\nomapic: no tag named 'nada'\n"));
+    QVERIFY(out.isEmpty());
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("nope")}, &out, &err), cli::kExitUsage); // never created
+    // The dry run exits the same way and never says "would create".
+    QCOMPARE(run({QStringLiteral("tag"), QStringLiteral("nope"), QStringLiteral("--no-create"), QStringLiteral("--dry-run"), QStringLiteral("--paths"), b}, &out, &err), cli::kExitNoMatches);
+    QVERIFY(!err.contains(QStringLiteral("would create")));
+    QVERIFY(out.isEmpty());
+    // untag never creates, so it does not take the flag.
+    QVERIFY(cli::parse({QStringLiteral("untag"), QStringLiteral("beach"), QStringLiteral("--no-create"), QStringLiteral("--paths"), b}).error.startsWith(QStringLiteral("Unknown option")));
 }
 
 void TestCli::untagByPaths()

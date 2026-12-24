@@ -95,6 +95,7 @@ const OptionSpec kOptions[] = {
     {"paths", 0, true, Write, "path", "The photos: this path and every bare word after it (- reads paths from stdin, one per line)."},
     {"query", 0, true, Write, "query", "The photos: those matching this OQL query, as `omapic query` would list them."},
     {"dry-run", 0, false, Write, "", "List the photos that would change and write nothing."},
+    {"no-create", 0, false, Tag_, "", "Refuse to create a tag (or category) that does not exist yet."},
     {"fullscreen", 0, false, Gui, "", "Open full screen."},
     {"interval", 0, true, Slideshow_, "S", "Seconds per photo (default 4)."},
     {"shuffle", 0, false, Slideshow_, "", "Shuffle the photos."},
@@ -840,11 +841,11 @@ struct WriteTag {
 };
 
 // Check every tag name before anything is written (reserved namespaces, album
-// collisions, and for untag existence), collapsing repeats. Every bad name is
-// reported; one bad name fails the command.
+// collisions, and existence for untag or under --no-create), collapsing
+// repeats. Every bad name is reported; one bad name fails the command.
 int resolveWriteTags(const Options &opts, Database &db, QTextStream &err, QList<WriteTag> &tags)
 {
-    const bool removing = opts.command == Command::Untag;
+    const bool mustExist = opts.command == Command::Untag || opts.noCreate;
     bool bad = false;
     for (const QString &raw : opts.tags) {
         // As the gallery stores it, so `a|b` and `a/b` are one name to tag,
@@ -866,7 +867,7 @@ int resolveWriteTags(const Options &opts, Database &db, QTextStream &err, QList<
             bad = true;
             continue;
         }
-        if (id < 0 && removing) {
+        if (id < 0 && mustExist) {
             err << "omapic: no tag named '" << raw << "'\n";
             bad = true;
             continue;
@@ -882,6 +883,30 @@ int resolveWriteTags(const Options &opts, Database &db, QTextStream &err, QList<
             tags.append({id, name});
     }
     return bad ? kExitNoMatches : kExitMatches;
+}
+
+// "1 photo" / "3 photos", for summaries.
+QString countOf(int n, const char *noun)
+{
+    return QStringLiteral("%1 %2%3").arg(n).arg(QLatin1String(noun), n == 1 ? QString() : QStringLiteral("s"));
+}
+
+// The tags of a write, quoted and comma-separated in the order given: existing
+// ones by their stored name, new ones by the name they would get.
+QString quotedNames(const QList<WriteTag> &tags, Database &db)
+{
+    QStringList names;
+    for (const WriteTag &t : tags)
+        names.append(QLatin1Char('\'') + (t.id >= 0 ? db.tagName(t.id) : t.name) + QLatin1Char('\''));
+    return names.join(QStringLiteral(", "));
+}
+
+// --dry-run's "would create tag" lines, one per tag that does not exist yet.
+void printWouldCreateTags(const QList<WriteTag> &tags, QTextStream &err)
+{
+    for (const WriteTag &t : tags)
+        if (t.id < 0)
+            err << "omapic: would create tag '" << t.name << "'\n";
 }
 
 int runWrite(const Options &opts, Database &db, QIODevice *in, QTextStream &out, QTextStream &err)
@@ -922,6 +947,11 @@ int runWrite(const Options &opts, Database &db, QIODevice *in, QTextStream &out,
     if (opts.dryRun) {
         for (const QString &p : paths)
             out << p << '\n';
+        printWouldCreateTags(tags, err);
+        if (removing)
+            err << "omapic: would remove " << quotedNames(tags, db) << " from " << countOf(ids.size(), "photo") << '\n';
+        else
+            err << "omapic: would tag " << countOf(ids.size(), "photo") << " with " << quotedNames(tags, db) << '\n';
         return kExitMatches;
     }
 
@@ -955,14 +985,12 @@ int runWrite(const Options &opts, Database &db, QIODevice *in, QTextStream &out,
         return writeFailed();
     }
 
-    QStringList names;
-    for (int tagId : tagIds)
-        names.append(QLatin1Char('\'') + db.tagName(tagId) + QLatin1Char('\''));
-    const QString count = QStringLiteral("%1 photo%2").arg(ids.size()).arg(ids.size() == 1 ? "" : "s");
+    const QString names = quotedNames(tags, db); // every id is set now
+    const QString count = countOf(ids.size(), "photo");
     if (removing)
-        out << "Removed " << names.join(QStringLiteral(", ")) << " from " << count << '\n';
+        out << "Removed " << names << " from " << count << '\n';
     else
-        out << "Tagged " << count << " with " << names.join(QStringLiteral(", ")) << '\n';
+        out << "Tagged " << count << " with " << names << '\n';
     return kExitMatches;
 }
 
@@ -1137,6 +1165,8 @@ Options parse(const QStringList &args)
             o.query = value;
         } else if (n == QLatin1String("dry-run")) {
             o.dryRun = true;
+        } else if (n == QLatin1String("no-create")) {
+            o.noCreate = true;
         } else if (n == QLatin1String("explain")) {
             o.explain = true;
         } else if (n == QLatin1String("strict")) {
