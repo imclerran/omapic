@@ -28,6 +28,7 @@
 #include "autotags.h"
 #include "cli.h"
 #include "database.h"
+#include "oql.h"
 
 // The command-line interface: argument dispatch, the headless commands against a
 // temporary library (scope and sort defaults, output shapes, exit codes, parse
@@ -75,6 +76,11 @@ private slots:
     void parseCategoryWords();
     void categorizeCommand();
     void uncategorizeCommand();
+    void parseCategoryCommand();
+    void categoryCreate();
+    void categoryRename();
+    void categoryColor();
+    void categoryDelete();
     void untagByPaths();
     void tagRefusesUnopenableLibrary();
     void tagFailsWhileAnotherWriterHoldsTheLock();
@@ -107,6 +113,8 @@ private:
     // The category name of the tag called `name`, "" when uncategorised,
     // "<none>" when there is no such tag.
     QString categoryOf(const QString &name);
+    // The colour slot of the category called `name`, -1 when there is none.
+    int colorSlotOf(const QString &name);
     // Seed the library: a tagged photo set on disk, a disabled folder, a
     // duplicate copy, and one file missing from disk.
     void seedLibrary();
@@ -207,6 +215,22 @@ QString TestCli::categoryOf(const QString &name)
     }
     QSqlDatabase::removeDatabase(conn);
     return result;
+}
+
+int TestCli::colorSlotOf(const QString &name)
+{
+    static int seq = 0;
+    const QString conn = QStringLiteral("slotof_%1").arg(++seq);
+    int slot = -1;
+    {
+        Database db;
+        if (db.openReadOnly(dbPath(), conn) == Database::OpenStatus::Ok)
+            for (const CategoryInfo &c : db.loadCategories())
+                if (c.name.compare(name, Qt::CaseInsensitive) == 0)
+                    slot = c.colorSlot;
+    }
+    QSqlDatabase::removeDatabase(conn);
+    return slot;
 }
 
 bool TestCli::archived(const QString &hash, const QString &tagName)
@@ -1365,6 +1389,131 @@ void TestCli::uncategorizeCommand()
     QCOMPARE(run({QStringLiteral("uncategorize"), QStringLiteral("Paris"), QStringLiteral("--dry-run")}, &out, &err), cli::kExitMatches);
     QCOMPARE(err, QStringLiteral("omapic: would uncategorize 1 tag\n"));
     QCOMPARE(categoryOf(QStringLiteral("Paris")), QStringLiteral("Place"));
+}
+
+void TestCli::parseCategoryCommand()
+{
+    using cli::parse;
+    cli::Options o = parse({QStringLiteral("category"), QStringLiteral("create"), QStringLiteral("Events"), QStringLiteral("--color"), QStringLiteral("2")});
+    QCOMPARE(o.command, cli::Command::Category);
+    QVERIFY2(o.error.isEmpty(), qPrintable(o.error));
+    QCOMPARE(o.verb, QStringLiteral("create"));
+    QCOMPARE(o.words, QStringList({QStringLiteral("Events")}));
+    QCOMPARE(o.colorSlot, 2);
+    o = parse({QStringLiteral("category"), QStringLiteral("rename"), QStringLiteral("People"), QStringLiteral("Family"), QStringLiteral("--dry-run")});
+    QVERIFY(o.error.isEmpty() && o.dryRun && o.verb == QStringLiteral("rename"));
+    QCOMPARE(o.words, QStringList({QStringLiteral("People"), QStringLiteral("Family")}));
+    o = parse({QStringLiteral("category"), QStringLiteral("color"), QStringLiteral("Places"), QStringLiteral("3")});
+    QVERIFY(o.error.isEmpty() && o.colorSlot == 3);
+    o = parse({QStringLiteral("category"), QStringLiteral("delete"), QStringLiteral("Events"), QStringLiteral("--force")});
+    QVERIFY(o.error.isEmpty() && o.force);
+    QCOMPARE(parse({QStringLiteral("category")}).error, QStringLiteral("category needs one of: create, rename, color, delete"));
+    QCOMPARE(parse({QStringLiteral("category"), QStringLiteral("drop"), QStringLiteral("x")}).error, QStringLiteral("category needs one of: create, rename, color, delete"));
+    QCOMPARE(parse({QStringLiteral("category"), QStringLiteral("create")}).error, QStringLiteral("category create takes a name"));
+    QCOMPARE(parse({QStringLiteral("category"), QStringLiteral("create"), QStringLiteral("a"), QStringLiteral("b")}).error, QStringLiteral("category create takes a name"));
+    QCOMPARE(parse({QStringLiteral("category"), QStringLiteral("rename"), QStringLiteral("a")}).error, QStringLiteral("category rename takes a name and a new name"));
+    QCOMPARE(parse({QStringLiteral("category"), QStringLiteral("color"), QStringLiteral("a")}).error, QStringLiteral("category color takes a name and a slot number"));
+    QCOMPARE(parse({QStringLiteral("category"), QStringLiteral("color"), QStringLiteral("a"), QStringLiteral("blue")}).error, QStringLiteral("category color needs a slot number, 0 or more"));
+    QCOMPARE(parse({QStringLiteral("category"), QStringLiteral("color"), QStringLiteral("a"), QStringLiteral("-1")}).error, QStringLiteral("category color needs a slot number, 0 or more"));
+    QCOMPARE(parse({QStringLiteral("category"), QStringLiteral("delete")}).error, QStringLiteral("category delete takes a name"));
+    QCOMPARE(parse({QStringLiteral("category"), QStringLiteral("create"), QStringLiteral(" ")}).error, QStringLiteral("a category name must not be blank"));
+    QCOMPARE(parse({QStringLiteral("category"), QStringLiteral("create"), QStringLiteral("a"), QStringLiteral("--color"), QStringLiteral("x")}).error, QStringLiteral("--color needs a slot number, 0 or more"));
+    QCOMPARE(parse({QStringLiteral("category"), QStringLiteral("rename"), QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("--color"), QStringLiteral("1")}).error, QStringLiteral("--color needs category create"));
+    QCOMPARE(parse({QStringLiteral("category"), QStringLiteral("create"), QStringLiteral("a"), QStringLiteral("--force")}).error, QStringLiteral("--force needs category delete"));
+    QVERIFY(parse({QStringLiteral("category"), QStringLiteral("create"), QStringLiteral("a"), QStringLiteral("--no-create")}).error.startsWith(QStringLiteral("Unknown option")));
+    QVERIFY(cli::isHeadless(cli::Command::Category));
+    QString out;
+    QCOMPARE(runRaw({QStringLiteral("category"), QStringLiteral("--help")}, &out), cli::kExitMatches);
+    QVERIFY(out.contains(QStringLiteral("Usage: omapic category [options] create <name> | rename <name> <new-name> | color <name> <slot> | delete <name>")));
+    QVERIFY(out.contains(QStringLiteral("next rescan or restart")));
+    QVERIFY(cli::usage().contains(QStringLiteral("omapic category")));
+}
+
+void TestCli::categoryCreate()
+{
+    seedLibrary();
+    QString out, err;
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("create"), QStringLiteral("Events")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Created category 'Events' (color slot 1)\n")); // one user category existed
+    QCOMPARE(colorSlotOf(QStringLiteral("Events")), 1);
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("create"), QStringLiteral("Trips"), QStringLiteral("--color"), QStringLiteral("5")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Created category 'Trips' (color slot 5)\n"));
+    QCOMPARE(colorSlotOf(QStringLiteral("Trips")), 5);
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("create"), QStringLiteral("events")}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(err, QStringLiteral("omapic: a category named 'events' already exists\n"));
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("create"), QStringLiteral("_system:Albums")}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(err, QStringLiteral("omapic: '_system:Albums' is reserved\n"));
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("create"), QStringLiteral("Later"), QStringLiteral("--dry-run")}, &out, &err), cli::kExitMatches);
+    QVERIFY(out.isEmpty());
+    QCOMPARE(err, QStringLiteral("omapic: would create category 'Later' (color slot 3)\n"));
+    QCOMPARE(colorSlotOf(QStringLiteral("Later")), -1);
+}
+
+void TestCli::categoryRename()
+{
+    seedLibrary();
+    QString out, err;
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("rename"), QStringLiteral("Place"), QStringLiteral("Where")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Renamed category 'Place' to 'Where'\n"));
+    QCOMPARE(categoryOf(QStringLiteral("Paris")), QStringLiteral("Where")); // tags follow
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("rename"), QStringLiteral("where"), QStringLiteral("WHERE")}, &out, &err), cli::kExitMatches); // casing only
+    QCOMPARE(out, QStringLiteral("Renamed category 'Where' to 'WHERE'\n"));
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("create"), QStringLiteral("Other")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("rename"), QStringLiteral("WHERE"), QStringLiteral("other")}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(err, QStringLiteral("omapic: a category named 'other' already exists\n"));
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("rename"), QStringLiteral("nosuch"), QStringLiteral("x")}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(err, QStringLiteral("omapic: no category named 'nosuch'\n"));
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("rename"), QStringLiteral("WHERE"), QStringLiteral("Place"), QStringLiteral("--dry-run")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(err, QStringLiteral("omapic: would rename category 'WHERE' to 'Place'\n"));
+    QCOMPARE(categoryOf(QStringLiteral("Paris")), QStringLiteral("WHERE"));
+}
+
+void TestCli::categoryColor()
+{
+    seedLibrary();
+    QString out, err;
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("color"), QStringLiteral("Place"), QStringLiteral("4")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Set category 'Place' to color slot 4\n"));
+    QCOMPARE(colorSlotOf(QStringLiteral("Place")), 4);
+    QCOMPARE(run({QStringLiteral("categories"), QStringLiteral("--tsv")}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Place\t1\t4\n"));
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("color"), QStringLiteral("nosuch"), QStringLiteral("1")}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(err, QStringLiteral("omapic: no category named 'nosuch'\n"));
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("color"), QStringLiteral("Place"), QStringLiteral("0"), QStringLiteral("--dry-run")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(err, QStringLiteral("omapic: would set category 'Place' to color slot 0\n"));
+    QCOMPARE(colorSlotOf(QStringLiteral("Place")), 4);
+}
+
+void TestCli::categoryDelete()
+{
+    seedLibrary();
+    QString out, err;
+    // Populated: refused without --force, with the count.
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("delete"), QStringLiteral("Place")}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(err, QStringLiteral("omapic: category 'Place' holds 1 tag; pass --force to uncategorize them and delete it\n"));
+    QCOMPARE(categoryOf(QStringLiteral("Paris")), QStringLiteral("Place"));
+    // Dry run with --force says what would happen.
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("delete"), QStringLiteral("Place"), QStringLiteral("--force"), QStringLiteral("--dry-run")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(err, QStringLiteral("omapic: would delete category 'Place'; 1 tag would be uncategorized\n"));
+    QCOMPARE(categoryOf(QStringLiteral("Paris")), QStringLiteral("Place"));
+    // A smart album naming the category keeps working after the delete.
+    {
+        Database db;
+        QVERIFY(db.open(dbPath(), QStringLiteral("smart_cat")));
+        QVERIFY(db.createSmartAlbum(QStringLiteral("Placey"), oql::Node::category(m_place, QStringLiteral("Place"))) > 0);
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("smart_cat"));
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("delete"), QStringLiteral("Place"), QStringLiteral("--force")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Deleted category 'Place'; 1 tag is now uncategorized\n"));
+    QCOMPARE(categoryOf(QStringLiteral("Paris")), QString());
+    QCOMPARE(run({QStringLiteral("categories")}, &out), cli::kExitNoMatches);
+    QCOMPARE(run({QStringLiteral("query"), QStringLiteral("--explain"), QStringLiteral("album:Placey")}, &out, &err), cli::kExitMatches);
+    // Empty: deletes without ceremony.
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("create"), QStringLiteral("Empty")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("delete"), QStringLiteral("Empty")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Deleted category 'Empty'\n"));
+    QCOMPARE(run({QStringLiteral("category"), QStringLiteral("delete"), QStringLiteral("Empty")}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(err, QStringLiteral("omapic: no category named 'Empty'\n"));
 }
 
 void TestCli::untagByPaths()
