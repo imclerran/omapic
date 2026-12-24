@@ -156,9 +156,10 @@ with the same fields; `takenAt` is UTC with a `Z` suffix
 a tab and its number of photos, or with `--json` / `--jsonl` objects: tags
 `{name, category, count, aliases}` (category null when it has none), albums
 `{name, smart, count, query}` (the canonical query text of a smart album, else
-null), categories `{name, count}`, folders `{path, count, enabled}`; `--tsv`
-is the tab-separated form the completion scripts read (name, count, then a
-tag's category, an album's kind, or `enabled` / `disabled` for a folder).
+null), categories `{name, count, color}` (the colour slot), folders
+`{path, count, enabled}`; `--tsv` is the tab-separated form the completion
+scripts read (name, count, then a tag's category, an album's kind, a
+category's colour slot, or `enabled` / `disabled` for a folder).
 Counts use the same scope as `query`'s defaults, and these commands take
 `--include-disabled` and `--all-copies` to widen it. `folders` lists every
 root folder, enabled or not, and its count is every photo under it, the
@@ -260,7 +261,7 @@ another category moves. `omapic uncategorize <tag>...` clears their
 category. `omapic category create|rename|color|delete` manages the
 categories themselves: `create <name> [--color <slot>]`, `rename <name>
 <new-name>`, `color <name> <slot>`, and `delete <name>`, which refuses a
-category that still holds tags unless `--force` uncategorises them first.
+category that still holds tags unless `--force` uncategorizes them first.
 Colours are palette slots (the actual colour comes from the active Omarchy
 theme); `omapic categories --tsv`, `--json` and `--jsonl` show each
 category's slot. Album names and the internal namespaces are refused

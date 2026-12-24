@@ -72,8 +72,9 @@ namespace cli {
 enum class Command { None, Query, Tags, Albums, Categories, View, Slideshow, Completion, Predicates, Folders, Tag, Untag, Categorize, Uncategorize, Category };
 // How a headless command prints. Plain is one path (query) or one name (tags,
 // albums, categories) per line; Count and Nul are query's, Counts (name, tab,
-// photo count) and Tsv (name, count, then the tag's category or the album's
-// kind, for the completion scripts) are the name lists'; Json (an indented
+// photo count) and Tsv (name, count, then the tag's category, the album's
+// kind or the category's colour slot, for the completion scripts) are the
+// name lists'; Json (an indented
 // array) and Jsonl (one compact object per line) are shared.
 enum class Output { Plain, Count, Json, Jsonl, Nul, Counts, Tsv };
 
