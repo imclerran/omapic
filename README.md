@@ -141,6 +141,11 @@ omapic folders --counts                            # the library's root folders,
 omapic tag vacation 'summer trip' --paths IMG_0012.jpg  # apply tags to photos (untag removes them)
 omapic tag july --query 'camera:x100 taken:2024'        # ...to a query's matches
 omapic query 'is:untagged' | omapic tag triage --paths - # ...to paths on stdin (-0 for NUL-separated)
+omapic tag vacation --paths IMG_0012.jpg --no-create # refuse to create a tag that does not exist
+omapic categorize Alice Bob --category People       # put tags in a category (created if missing)
+omapic uncategorize beach                           # take tags out of their category
+omapic category create Events --color 2             # manage categories: create, rename, color, delete
+omapic category delete Events --force               # a populated category needs --force
 omapic completion zsh                              # a completion script (see below)
 ```
 
@@ -217,7 +222,7 @@ matched, 2 a usage or query error, 3 the library couldn't be opened. The tool
 never migrates the library: if it is older than the installed Omapic, launch
 the app once to upgrade it.
 
-### Writing tags
+### Writing tags and categories
 
 `omapic tag <tag>... --paths <photo>...` applies every tag named to every
 selected photo, and `omapic untag` removes them. The bare words before
@@ -242,12 +247,36 @@ shows the change after its next rescan or restart. Exit codes: 0 written,
 opened or written (for example another writer held it for more than five
 seconds).
 
+`--no-create` makes `tag` (and `categorize`) refuse a name that does not
+exist yet, so a typo in a script can never leave a stray tag behind. Every
+write command takes `--dry-run`: the photo paths still go to stdout for
+`tag` and `untag`, and stderr says what would be created (`would create tag
+'beech'`) and what would change (`would tag 2 photos with 'vacation',
+'beech'`), with the real run's exit codes for bad input.
+
+`omapic categorize <tag>... --category <name>` puts tags in a category,
+creating the category and any missing tag unless `--no-create`; a tag in
+another category moves. `omapic uncategorize <tag>...` clears their
+category. `omapic category create|rename|color|delete` manages the
+categories themselves: `create <name> [--color <slot>]`, `rename <name>
+<new-name>`, `color <name> <slot>`, and `delete <name>`, which refuses a
+category that still holds tags unless `--force` uncategorises them first.
+Colours are palette slots (the actual colour comes from the active Omarchy
+theme); `omapic categories --tsv`, `--json` and `--jsonl` show each
+category's slot. Album names and the internal namespaces are refused
+everywhere. A tag or category created from the terminal but not yet used
+may not appear in the gallery's lists until it is applied to a photo; the
+CLI's own `tags` and `categories` lists show everything.
+
 ### Shell completion
 
 `omapic completion zsh|bash|fish` prints a completion script for the shell.
 It completes the subcommands, each one's options (and the values of `--sort`),
 library folders after `--folder` (the roots, then any directory), tag names on
-`tag` and `untag` until `--paths` and files after it, and query words: tag names by default, album names after `album:`, category names after
+`tag` and `untag` until `--paths` and files after it, tag names on
+`categorize` and `uncategorize`, category names after `--category` and after
+`category rename|color|delete`, and query words: tag names by default, album
+names after `album:`, category names after
 `cat:`, and the `is:` values — all fetched from omapic as you type
 (`omapic tags --tsv`, `omapic folders --tsv`, `omapic predicates is --tsv`, …),
 so `OMAPIC_LIBRARY` and a `--library` or `--folder` already on the line are
