@@ -54,7 +54,10 @@ the quick `categorize` verb and the fuller management coverage of a
   that no longer exists.
 - Deleting a populated category by accident. The app asks first; the CLI
   refuses without `--force`.
-- A dry run whose exit code differs from the real run's.
+- A dry run that accepts input the real run would refuse. A dry run validates
+  everything and exits as the real run would for bad input; it does not take
+  the write lock, so a library held by another writer is the one difference
+  (exit 0 dry, exit 3 real), as with the existing `tag --dry-run`.
 - A second grammar. The new verbs use the one `tag` established: a verb,
   bare words for the tags, a flag for the other side.
 
@@ -205,8 +208,11 @@ the change after its next rescan or restart."
 
 `omapic categories --tsv` gains a third column, the colour slot;
 `--json` / `--jsonl` objects gain `"color": <slot>`. Plain and `--counts`
-output are unchanged. The completion scripts, which read `--tsv`, ignore the
-extra column (they already read "name, then the rest").
+output are unchanged. The bash completion ignores the extra column; zsh and
+fish show a third `--tsv` field as the description prefix (as they show a
+tag's category), so for categories they say `slot 2, 1 photo` rather than a
+bare `2, 1 photo` (a small special case in `_omapic_names` /
+`__omapic_names` when the kind is `categories`).
 
 ### Database
 
@@ -286,3 +292,5 @@ Completion paragraph updated.
 - The exact `omapic: …` wording where this document does not fix it.
 - Whether `categorize --dry-run` reports "would move" for a tag changing
   category, or folds it into the summary count.
+- Per-verb flag scoping inside `category` (`--force` only on `delete`,
+  `--color` only on `create`; others a usage error).
