@@ -32,6 +32,8 @@
 //   omapic tag   <tag>... --paths <path>... | - [-0] [--dry-run]
 //   omapic tag   <tag>... --query '<query>' [--folder <path>]... [--include-disabled] [--strict] [--dry-run]
 //   omapic untag (the same forms)
+//   omapic categorize   <tag>... --category <name> [--no-create] [--dry-run]
+//   omapic uncategorize <tag>... [--dry-run]
 //   omapic view [scope/sort flags] [--strict] [--fullscreen] '<query>'
 //   omapic slideshow [scope/sort flags] [--interval S] [--shuffle]
 //                    [--shuffle-folders] [--crossfade] [--start-random]
@@ -65,7 +67,7 @@
 // the app to upgrade it, or newer than this build).
 namespace cli {
 
-enum class Command { None, Query, Tags, Albums, Categories, View, Slideshow, Completion, Predicates, Folders, Tag, Untag };
+enum class Command { None, Query, Tags, Albums, Categories, View, Slideshow, Completion, Predicates, Folders, Tag, Untag, Categorize, Uncategorize };
 // How a headless command prints. Plain is one path (query) or one name (tags,
 // albums, categories) per line; Count and Nul are query's, Counts (name, tab,
 // photo count) and Tsv (name, count, then the tag's category or the album's
@@ -101,6 +103,7 @@ struct Options {
     bool nulInput = false;
     bool dryRun = false;
     bool noCreate = false; // tag, categorize: refuse to create a missing tag or category
+    QString category;      // categorize: --category <name>
     Output output = Output::Plain;
     bool explain = false;
     // Refuse any reading that depended on the library's names (every oql::Note)

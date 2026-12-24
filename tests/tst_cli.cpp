@@ -72,6 +72,9 @@ private slots:
     void tagByQuery();
     void tagDryRun();
     void tagNoCreate();
+    void parseCategoryWords();
+    void categorizeCommand();
+    void uncategorizeCommand();
     void untagByPaths();
     void tagRefusesUnopenableLibrary();
     void tagFailsWhileAnotherWriterHoldsTheLock();
@@ -101,6 +104,9 @@ private:
     QStringList tagsOf(const QString &rel);
     // True when content_tags holds (hash, tag name).
     bool archived(const QString &hash, const QString &tagName);
+    // The category name of the tag called `name`, "" when uncategorised,
+    // "<none>" when there is no such tag.
+    QString categoryOf(const QString &name);
     // Seed the library: a tagged photo set on disk, a disabled folder, a
     // duplicate copy, and one file missing from disk.
     void seedLibrary();
@@ -180,6 +186,27 @@ QStringList TestCli::tagsOf(const QString &rel)
     }
     QSqlDatabase::removeDatabase(conn);
     return names;
+}
+
+QString TestCli::categoryOf(const QString &name)
+{
+    static int seq = 0;
+    const QString conn = QStringLiteral("catof_%1").arg(++seq);
+    QString result;
+    {
+        Database db;
+        if (db.openReadOnly(dbPath(), conn) != Database::OpenStatus::Ok)
+            return QStringLiteral("<unopenable>");
+        const int id = db.resolveTagName(name);
+        if (id < 0) {
+            result = QStringLiteral("<none>");
+        } else {
+            const int cat = db.tagCategoryId(id);
+            result = cat < 0 ? QString() : db.categoryName(cat);
+        }
+    }
+    QSqlDatabase::removeDatabase(conn);
+    return result;
 }
 
 bool TestCli::archived(const QString &hash, const QString &tagName)
@@ -1241,6 +1268,103 @@ void TestCli::tagNoCreate()
     QVERIFY(out.isEmpty());
     // untag never creates, so it does not take the flag.
     QVERIFY(cli::parse({QStringLiteral("untag"), QStringLiteral("beach"), QStringLiteral("--no-create"), QStringLiteral("--paths"), b}).error.startsWith(QStringLiteral("Unknown option")));
+}
+
+void TestCli::parseCategoryWords()
+{
+    using cli::parse;
+    cli::Options o = parse({QStringLiteral("categorize"), QStringLiteral("Alice"), QStringLiteral("Uncle Ted"), QStringLiteral("--category"), QStringLiteral("People")});
+    QCOMPARE(o.command, cli::Command::Categorize);
+    QVERIFY2(o.error.isEmpty(), qPrintable(o.error));
+    QCOMPARE(o.tags, QStringList({QStringLiteral("Alice"), QStringLiteral("Uncle Ted")}));
+    QCOMPARE(o.category, QStringLiteral("People"));
+    o = parse({QStringLiteral("categorize"), QStringLiteral("--category=People"), QStringLiteral("--no-create"), QStringLiteral("--dry-run"), QStringLiteral("x")});
+    QVERIFY(o.error.isEmpty() && o.noCreate && o.dryRun && o.tags == QStringList{QStringLiteral("x")});
+    o = parse({QStringLiteral("uncategorize"), QStringLiteral("beach"), QStringLiteral("sunset"), QStringLiteral("--dry-run")});
+    QCOMPARE(o.command, cli::Command::Uncategorize);
+    QVERIFY(o.error.isEmpty() && o.dryRun);
+    QCOMPARE(o.tags, QStringList({QStringLiteral("beach"), QStringLiteral("sunset")}));
+    QCOMPARE(parse({QStringLiteral("categorize"), QStringLiteral("--category"), QStringLiteral("People")}).error, QStringLiteral("categorize needs at least one tag name"));
+    QCOMPARE(parse({QStringLiteral("uncategorize")}).error, QStringLiteral("uncategorize needs at least one tag name"));
+    QCOMPARE(parse({QStringLiteral("categorize"), QStringLiteral("x")}).error, QStringLiteral("categorize needs --category <name>"));
+    QCOMPARE(parse({QStringLiteral("categorize"), QStringLiteral("x"), QStringLiteral("--category"), QStringLiteral(" ")}).error, QStringLiteral("--category needs a name"));
+    QCOMPARE(parse({QStringLiteral("categorize"), QStringLiteral(" "), QStringLiteral("--category"), QStringLiteral("P")}).error, QStringLiteral("a tag name must not be blank"));
+    QVERIFY(parse({QStringLiteral("uncategorize"), QStringLiteral("x"), QStringLiteral("--category"), QStringLiteral("P")}).error.startsWith(QStringLiteral("Unknown option")));
+    QVERIFY(parse({QStringLiteral("uncategorize"), QStringLiteral("x"), QStringLiteral("--no-create")}).error.startsWith(QStringLiteral("Unknown option")));
+    QVERIFY(parse({QStringLiteral("categorize"), QStringLiteral("x"), QStringLiteral("--category"), QStringLiteral("P"), QStringLiteral("--paths"), QStringLiteral("a")}).error.startsWith(QStringLiteral("Unknown option")));
+    QVERIFY(cli::isHeadless(cli::Command::Categorize) && cli::isHeadless(cli::Command::Uncategorize));
+    QString out;
+    QCOMPARE(runRaw({QStringLiteral("categorize"), QStringLiteral("--help")}, &out), cli::kExitMatches);
+    QVERIFY(out.contains(QStringLiteral("Usage: omapic categorize [options] <tag>... --category <name>")));
+    QVERIFY(out.contains(QStringLiteral("next rescan or restart")));
+    QCOMPARE(runRaw({QStringLiteral("uncategorize"), QStringLiteral("--help")}, &out), cli::kExitMatches);
+    QVERIFY(out.contains(QStringLiteral("Usage: omapic uncategorize [options] <tag>...")));
+}
+
+void TestCli::categorizeCommand()
+{
+    seedLibrary();
+    QString out, err;
+    // Creates the category and the missing tag; an existing tag joins; a tag in
+    // another category (Paris in Place) moves; the alias resolves to beach.
+    QCOMPARE(run({QStringLiteral("categorize"), QStringLiteral("Alice"), QStringLiteral("seaside"), QStringLiteral("Paris"), QStringLiteral("--category"), QStringLiteral("People")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Categorized 3 tags under 'People'\n"));
+    QVERIFY2(err.isEmpty(), qPrintable(err));
+    QCOMPARE(categoryOf(QStringLiteral("Alice")), QStringLiteral("People"));
+    QCOMPARE(categoryOf(QStringLiteral("beach")), QStringLiteral("People"));
+    QCOMPARE(categoryOf(QStringLiteral("Paris")), QStringLiteral("People"));
+    QCOMPARE(categoryOf(QStringLiteral("sunset")), QString());
+    QCOMPARE(run({QStringLiteral("categories")}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("People\nPlace\n"));
+    // Already there: fine, still counted. Case-insensitive category match; singular.
+    QCOMPARE(run({QStringLiteral("categorize"), QStringLiteral("Alice"), QStringLiteral("--category"), QStringLiteral("people")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Categorized 1 tag under 'People'\n"));
+    // --no-create: a missing tag, then a missing category, each refused alone; nothing written.
+    QCOMPARE(run({QStringLiteral("categorize"), QStringLiteral("Bob"), QStringLiteral("--category"), QStringLiteral("People"), QStringLiteral("--no-create")}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(err, QStringLiteral("omapic: no tag named 'Bob'\n"));
+    QCOMPARE(run({QStringLiteral("categorize"), QStringLiteral("Alice"), QStringLiteral("--category"), QStringLiteral("Events"), QStringLiteral("--no-create")}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(err, QStringLiteral("omapic: no category named 'Events'\n"));
+    QCOMPARE(categoryOf(QStringLiteral("Alice")), QStringLiteral("People"));
+    QCOMPARE(run({QStringLiteral("categories")}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("People\nPlace\n"));
+    // Reserved and album names refused; reserved category refused.
+    QCOMPARE(run({QStringLiteral("categorize"), QStringLiteral("Trip"), QStringLiteral("--category"), QStringLiteral("People")}, &out, &err), cli::kExitNoMatches);
+    QVERIFY(err.contains(QStringLiteral("'Trip' is an album")));
+    QCOMPARE(run({QStringLiteral("categorize"), QStringLiteral("_auto:x"), QStringLiteral("--category"), QStringLiteral("People")}, &out, &err), cli::kExitNoMatches);
+    QVERIFY(err.contains(QStringLiteral("'_auto:x' is reserved")));
+    QCOMPARE(run({QStringLiteral("categorize"), QStringLiteral("Alice"), QStringLiteral("--category"), QStringLiteral("_system:Albums")}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(err, QStringLiteral("omapic: '_system:Albums' is reserved\n"));
+    // Dry run: create lines, then the would-summary; nothing written.
+    QCOMPARE(run({QStringLiteral("categorize"), QStringLiteral("Carol"), QStringLiteral("Alice"), QStringLiteral("--category"), QStringLiteral("Friends"), QStringLiteral("--dry-run")}, &out, &err), cli::kExitMatches);
+    QVERIFY(out.isEmpty());
+    QCOMPARE(err, QStringLiteral("omapic: would create tag 'Carol'\n"
+                                 "omapic: would create category 'Friends'\n"
+                                 "omapic: would categorize 2 tags under 'Friends'\n"));
+    QCOMPARE(categoryOf(QStringLiteral("Carol")), QStringLiteral("<none>"));
+    QCOMPARE(run({QStringLiteral("categories")}, &out), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("People\nPlace\n"));
+}
+
+void TestCli::uncategorizeCommand()
+{
+    seedLibrary();
+    QString out, err;
+    // Paris leaves Place; beach (no category) still counts.
+    QCOMPARE(run({QStringLiteral("uncategorize"), QStringLiteral("Paris"), QStringLiteral("beach")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(out, QStringLiteral("Uncategorized 2 tags\n"));
+    QCOMPARE(categoryOf(QStringLiteral("Paris")), QString());
+    QCOMPARE(run({QStringLiteral("categories")}, &out), cli::kExitMatches); // the category itself stays
+    QCOMPARE(out, QStringLiteral("Place\n"));
+    QCOMPARE(run({QStringLiteral("uncategorize"), QStringLiteral("nosuch")}, &out, &err), cli::kExitNoMatches);
+    QCOMPARE(err, QStringLiteral("omapic: no tag named 'nosuch'\n"));
+    QCOMPARE(run({QStringLiteral("uncategorize"), QStringLiteral("Trip")}, &out, &err), cli::kExitNoMatches);
+    QVERIFY(err.contains(QStringLiteral("'Trip' is an album")));
+    cleanup();
+    init();
+    seedLibrary(); // fresh library: the dry run leaves Paris in Place
+    QCOMPARE(run({QStringLiteral("uncategorize"), QStringLiteral("Paris"), QStringLiteral("--dry-run")}, &out, &err), cli::kExitMatches);
+    QCOMPARE(err, QStringLiteral("omapic: would uncategorize 1 tag\n"));
+    QCOMPARE(categoryOf(QStringLiteral("Paris")), QStringLiteral("Place"));
 }
 
 void TestCli::untagByPaths()

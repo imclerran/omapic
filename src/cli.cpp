@@ -47,6 +47,8 @@ const CommandName kCommands[] = {
     {"folders", Command::Folders},
     {"tag", Command::Tag},
     {"untag", Command::Untag},
+    {"categorize", Command::Categorize},
+    {"uncategorize", Command::Uncategorize},
 };
 
 // Which commands an option belongs to.
@@ -59,11 +61,14 @@ enum Scope : unsigned {
     Folders_ = 1u << int(Command::Folders),
     Tag_ = 1u << int(Command::Tag),
     Untag_ = 1u << int(Command::Untag),
-    Write = Tag_ | Untag_, // the commands that change the library
+    Write = Tag_ | Untag_, // the commands that write photo tags
+    Categorize_ = 1u << int(Command::Categorize),
+    Uncategorize_ = 1u << int(Command::Uncategorize),
+    TagWords = Write | Categorize_ | Uncategorize_, // commands whose bare words are tag names
     WithQuery = Query_ | View_ | Slideshow_,
     Gui = View_ | Slideshow_,
     Names = (1u << int(Command::Tags)) | (1u << int(Command::Albums)) | (1u << int(Command::Categories)),
-    WithLibrary = WithQuery | Names | Folders_ | Write, // every command that opens the library
+    WithLibrary = WithQuery | Names | Folders_ | TagWords, // every command that opens the library
 };
 
 struct OptionSpec {
@@ -94,8 +99,9 @@ const OptionSpec kOptions[] = {
     {"folder", 0, true, WithQuery | Names | Write, "path", "Only photos under this library folder (a root, or a directory under one); repeatable, searched even when disabled."},
     {"paths", 0, true, Write, "path", "The photos: this path and every bare word after it (- reads paths from stdin, one per line)."},
     {"query", 0, true, Write, "query", "The photos: those matching this OQL query, as `omapic query` would list them."},
-    {"dry-run", 0, false, Write, "", "List the photos that would change and write nothing."},
-    {"no-create", 0, false, Tag_, "", "Refuse to create a tag (or category) that does not exist yet."},
+    {"dry-run", 0, false, TagWords, "", "Report what would change (tag, untag: list the photos) and write nothing."},
+    {"no-create", 0, false, Tag_ | Categorize_, "", "Refuse to create a tag (or category) that does not exist yet."},
+    {"category", 0, true, Categorize_, "name", "The category to put the tags in (created if missing)."},
     {"fullscreen", 0, false, Gui, "", "Open full screen."},
     {"interval", 0, true, Slideshow_, "S", "Seconds per photo (default 4)."},
     {"shuffle", 0, false, Slideshow_, "", "Shuffle the photos."},
@@ -845,7 +851,7 @@ struct WriteTag {
 // repeats. Every bad name is reported; one bad name fails the command.
 int resolveWriteTags(const Options &opts, Database &db, QTextStream &err, QList<WriteTag> &tags)
 {
-    const bool mustExist = opts.command == Command::Untag || opts.noCreate;
+    const bool mustExist = opts.command == Command::Untag || opts.command == Command::Uncategorize || opts.noCreate;
     bool bad = false;
     for (const QString &raw : opts.tags) {
         // As the gallery stores it, so `a|b` and `a/b` are one name to tag,
@@ -994,6 +1000,83 @@ int runWrite(const Options &opts, Database &db, QIODevice *in, QTextStream &out,
     return kExitMatches;
 }
 
+// --- categorize / uncategorize ----------------------------------------------------
+
+int runCategorize(const Options &opts, Database &db, QTextStream &out, QTextStream &err)
+{
+    const bool clearing = opts.command == Command::Uncategorize;
+
+    QList<WriteTag> tags;
+    if (resolveWriteTags(opts, db, err, tags) != kExitMatches)
+        return kExitNoMatches;
+
+    // The category: looked up as the gallery stores it; created on the way
+    // unless --no-create; never one of the reserved (system) ones.
+    QString categoryName;
+    int categoryId = -1;
+    if (!clearing) {
+        categoryName = Database::sanitizeTagName(opts.category);
+        if (Database::isReservedTagName(categoryName)) {
+            err << "omapic: '" << opts.category << "' is reserved\n";
+            return kExitNoMatches;
+        }
+        categoryId = db.categoryIdByName(categoryName);
+        if (categoryId < 0 && opts.noCreate) {
+            err << "omapic: no category named '" << opts.category << "'\n";
+            return kExitNoMatches;
+        }
+        if (categoryId >= 0)
+            categoryName = db.categoryName(categoryId);
+    }
+
+    const QString count = countOf(tags.size(), "tag");
+    if (opts.dryRun) {
+        printWouldCreateTags(tags, err);
+        if (!clearing && categoryId < 0)
+            err << "omapic: would create category '" << categoryName << "'\n";
+        if (clearing)
+            err << "omapic: would uncategorize " << count << '\n';
+        else
+            err << "omapic: would categorize " << count << " under '" << categoryName << "'\n";
+        return kExitMatches;
+    }
+
+    const auto writeFailed = [&]() {
+        err << "omapic: could not write to the library at " << libraryPath(opts) << ": " << db.lastError() << '\n';
+        return kExitLibrary;
+    };
+    if (!db.beginImmediateTransaction())
+        return writeFailed();
+    if (!clearing && categoryId < 0) {
+        categoryId = db.ensureCategory(categoryName);
+        if (categoryId < 0) {
+            db.rollbackTransaction();
+            err << "omapic: could not create category '" << categoryName << "'\n";
+            return kExitNoMatches;
+        }
+    }
+    for (WriteTag &t : tags) {
+        if (t.id < 0)
+            t.id = db.ensureTag(t.name);
+        if (t.id < 0) {
+            db.rollbackTransaction();
+            err << "omapic: '" << t.name << "' is reserved\n";
+            return kExitNoMatches;
+        }
+        db.setTagCategory(t.id, clearing ? -1 : categoryId);
+    }
+    if (!db.commitTransaction()) {
+        db.rollbackTransaction();
+        return writeFailed();
+    }
+
+    if (clearing)
+        out << "Uncategorized " << count << '\n';
+    else
+        out << "Categorized " << count << " under '" << categoryName << "'\n";
+    return kExitMatches;
+}
+
 } // namespace
 
 // --- Dispatch and parsing -------------------------------------------------------
@@ -1028,7 +1111,7 @@ bool isHeadless(Command c)
 {
     return c == Command::Query || c == Command::Tags || c == Command::Albums || c == Command::Categories
         || c == Command::Predicates || c == Command::Completion || c == Command::Folders
-        || c == Command::Tag || c == Command::Untag;
+        || c == Command::Tag || c == Command::Untag || c == Command::Categorize || c == Command::Uncategorize;
 }
 
 Command commandFor(const QString &arg)
@@ -1057,9 +1140,11 @@ Options parse(const QStringList &args)
     // --paths, and a photo path from then on (`-` meaning stdin), so short
     // options count anywhere on the line.
     const bool write = o.command == Command::Tag || o.command == Command::Untag;
+    // categorize / uncategorize: bare words are tag names too, with no --paths.
+    const bool tagWords = write || o.command == Command::Categorize || o.command == Command::Uncategorize;
     QStringList queryParts;
     const auto word = [&](const QString &a) {
-        if (!write)
+        if (!tagWords)
             queryParts.append(a);
         else if (!o.pathsGiven)
             o.tags.append(a);
@@ -1085,7 +1170,7 @@ Options parse(const QStringList &args)
             continue;
         }
         const bool isLong = a.startsWith(QStringLiteral("--")) && a.size() > 2;
-        const bool isShort = !isLong && (write || queryParts.isEmpty()) && a.startsWith(QLatin1Char('-')) && a.size() == 2;
+        const bool isShort = !isLong && (tagWords || queryParts.isEmpty()) && a.startsWith(QLatin1Char('-')) && a.size() == 2;
         QString name, value;
         bool hasValue = false;
         if (isLong) {
@@ -1167,6 +1252,12 @@ Options parse(const QStringList &args)
             o.dryRun = true;
         } else if (n == QLatin1String("no-create")) {
             o.noCreate = true;
+        } else if (n == QLatin1String("category")) {
+            if (value.simplified().isEmpty()) {
+                o.error = QStringLiteral("--category needs a name");
+                return o;
+            }
+            o.category = value;
         } else if (n == QLatin1String("explain")) {
             o.explain = true;
         } else if (n == QLatin1String("strict")) {
@@ -1240,6 +1331,22 @@ Options parse(const QStringList &args)
             o.error = QStringLiteral("--strict needs --query");
         return o;
     }
+    if (tagWords) { // categorize, uncategorize
+        const QString name = commandName(o.command);
+        if (o.tags.isEmpty()) {
+            o.error = QStringLiteral("%1 needs at least one tag name").arg(name);
+            return o;
+        }
+        for (const QString &t : o.tags) {
+            if (t.simplified().isEmpty()) {
+                o.error = QStringLiteral("a tag name must not be blank");
+                return o;
+            }
+        }
+        if (o.command == Command::Categorize && o.category.isEmpty())
+            o.error = QStringLiteral("categorize needs --category <name>");
+        return o;
+    }
 
     // Only one output shape makes sense at a time.
     if (shapes > 1) {
@@ -1292,6 +1399,8 @@ QString usage(Command command)
               "       omapic predicates [is]               list the query predicates (is: values)\n"
               "       omapic folders                       list the library's root folders\n"
               "       omapic tag | untag <tag>... --paths <path>...  apply or remove tags (or --query)\n"
+              "       omapic categorize <tag>... --category <name>  put tags in a category\n"
+              "       omapic uncategorize <tag>...                 take tags out of their category\n"
               "       omapic view [options] '<query>'      open the matches in the viewer\n"
               "       omapic slideshow [options] '<query>' play the matches as a slideshow\n"
               "       omapic completion zsh|bash|fish      print a shell completion script\n"
@@ -1316,6 +1425,10 @@ QString usage(Command command)
         ts << " '<query>'";
     else if (command == Command::Tag || command == Command::Untag)
         ts << " <tag>... --paths <path>...|- | --query '<query>'";
+    else if (command == Command::Categorize)
+        ts << " <tag>... --category <name>";
+    else if (command == Command::Uncategorize)
+        ts << " <tag>...";
     else if (command == Command::Completion)
         ts << " zsh|bash|fish";
     else if (command == Command::Predicates)
@@ -1354,6 +1467,18 @@ QString usage(Command command)
               "--paths are the tags; the photos are the words after it (- reads paths from\n"
               "stdin), or the matches of --query. Nothing is written unless every path and\n"
               "tag name is valid. The gallery shows the change after its next rescan or restart.\n";
+        break;
+    case Command::Categorize:
+        ts << "Put every tag named in the category, as the gallery's tag manager does: a tag\n"
+              "has one category, so one already elsewhere moves. The category and any tag\n"
+              "that does not exist yet are created unless --no-create. Nothing is written\n"
+              "unless every name is valid.\n"
+              "The gallery shows the change after its next rescan or restart.\n";
+        break;
+    case Command::Uncategorize:
+        ts << "Take every tag named out of its category (the category itself stays). Nothing\n"
+              "is written unless every name is valid.\n"
+              "The gallery shows the change after its next rescan or restart.\n";
         break;
     case Command::View: ts << "Open the matching photos in the viewer.\n"; break;
     case Command::Slideshow:
@@ -1448,12 +1573,15 @@ int runHeadless(const Options &opts, QTextStream &out, QTextStream &err, QIODevi
     if (opts.command == Command::Predicates)
         return runPredicates(opts, out);
     const bool write = opts.command == Command::Tag || opts.command == Command::Untag;
+    const bool categorizing = opts.command == Command::Categorize || opts.command == Command::Uncategorize;
     Database db;
-    const int opened = openLibrary(db, opts, err, write);
+    const int opened = openLibrary(db, opts, err, write || categorizing);
     if (opened != kExitMatches)
         return opened;
     if (write)
         return runWrite(opts, db, in, out, err);
+    if (categorizing)
+        return runCategorize(opts, db, out, err);
     if (opts.command == Command::Folders)
         return runFolders(opts, db, out);
     QStringList scope;
