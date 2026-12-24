@@ -39,6 +39,9 @@ const Subcommand kSubcommands[] = {
     {Command::Folders, "folders", "List the root folders of the library"},
     {Command::Tag, "tag", "Apply tags to photos"},
     {Command::Untag, "untag", "Remove tags from photos"},
+    {Command::Categorize, "categorize", "Put tags in a category"},
+    {Command::Uncategorize, "uncategorize", "Take tags out of their category"},
+    {Command::Category, "category", "Create, rename, recolour or delete a category"},
 };
 
 bool takesQueryWords(Command c)
@@ -70,6 +73,18 @@ bool takesQueryText(const OptionInfo &o)
 bool isWrite(Command c)
 {
     return c == Command::Tag || c == Command::Untag;
+}
+
+// categorize/uncategorize: every bare word is a tag name.
+bool isTagWords(Command c)
+{
+    return c == Command::Categorize || c == Command::Uncategorize;
+}
+
+// --category: a category name, from `omapic categories --tsv`.
+bool takesCategoryName(const OptionInfo &o)
+{
+    return o.name == QLatin1String("category");
 }
 
 // --folder: a library folder (root or subdirectory), completed from the roots
@@ -127,7 +142,9 @@ _omapic_names() {
     [[ -z $name ]] && continue
     desc="$count photo"
     (( count != 1 )) && desc+=s
-    [[ -n $extra ]] && desc="$extra, $desc"
+    if [[ -n $extra ]]; then
+      [[ $kind == categories ]] && desc="slot $extra, $desc" || desc="$extra, $desc"
+    fi
     entries+=( "${name//:/\\:}:$desc" )
   done < <(omapic $kind --tsv "${pass[@]}" 2>/dev/null)
   _describe -t $kind ${kind%s} entries
@@ -196,6 +213,21 @@ _omapic_tag_or_path() {
   _omapic_names tags
 }
 
+_omapic_tag_names() { _omapic_names tags; }
+_omapic_category_names() { _omapic_names categories; }
+
+# A bare word of `category`: the sub-verb first, then a category name for the
+# verbs that act on an existing one (rename, color, delete), nothing after.
+_omapic_category_word() {
+  if (( CURRENT == 2 )); then
+    local -a verbs
+    verbs=( 'create:create a category' 'rename:rename a category' 'color:set the colour slot' 'delete:delete a category' )
+    _describe -t verbs verb verbs
+  elif (( CURRENT == 3 )) && [[ ${words[2]} == (rename|color|delete) ]]; then
+    _omapic_names categories
+  fi
+}
+
 _omapic_subcommands() {
   local -a subcommands
   subcommands=(
@@ -245,6 +277,7 @@ QString zshOptionSpecs(Command c)
                 : takesPath(o) ? QStringLiteral("_files")
                 : takesFolder(o) ? QStringLiteral("_omapic_folders")
                 : takesQueryText(o) ? QStringLiteral("_omapic_query_word")
+                : takesCategoryName(o) ? QStringLiteral("_omapic_category_names")
                 : QString();
             // A repeatable option (--folder) is offered again after it was used.
             const QString repeat = takesFolder(o) ? QStringLiteral("*") : QString();
@@ -269,6 +302,10 @@ QString zshScript()
             positional = QStringLiteral(" \\\n        '*: :_omapic_query_word'");
         else if (isWrite(s.command))
             positional = QStringLiteral(" \\\n        '*: :_omapic_tag_or_path'");
+        else if (isTagWords(s.command))
+            positional = QStringLiteral(" \\\n        '*: :_omapic_tag_names'");
+        else if (s.command == Command::Category)
+            positional = QStringLiteral(" \\\n        '*: :_omapic_category_word'");
         else if (s.command == Command::Completion)
             positional = QStringLiteral(" \\\n        '1:shell:(zsh bash fish)'");
         cases.append(QStringLiteral("    %1)\n      _arguments -C -S \\\n        %2%3 && ret=0\n      ;;")
@@ -428,6 +465,18 @@ _omapic_tag_or_path() {
   _omapic_names tags ''
 }
 
+# A bare word of `category`: the sub-verb first, then a category name for the
+# verbs that act on an existing one (rename, color, delete), nothing after.
+_omapic_category_word() {
+  if (( COMP_CWORD == 2 )); then
+    _omapic_add create rename color delete
+  elif (( COMP_CWORD == 3 )); then
+    case ${COMP_WORDS[2]} in
+      rename|color|delete) _omapic_names categories '' ;;
+    esac
+  fi
+}
+
 _omapic() {
   local cur prev sub i
   COMPREPLY=()
@@ -482,6 +531,8 @@ _omapic() {
   case $sub in
     query|view|slideshow) _omapic_query_word ;;
     tag|untag) _omapic_tag_or_path ;;
+    categorize|uncategorize) _omapic_names tags '' ;;
+    category) _omapic_category_word ;;
     completion) _omapic_add zsh bash fish ;;
   esac
   # A predicate prefix wants the name typed right after it.
@@ -514,6 +565,7 @@ QString bashScript()
                 : takesPath(o) ? QStringLiteral("compopt -o default")
                 : takesFolder(o) ? QStringLiteral("_omapic_folders")
                 : takesQueryText(o) ? QStringLiteral("_omapic_query_word")
+                : takesCategoryName(o) ? QStringLiteral("_omapic_names categories ''")
                 : QStringLiteral(":");
             values.append(QStringLiteral("      %1:--%2) %3; return ;;").arg(QLatin1String(s.name), o.name, action));
         }
@@ -584,6 +636,24 @@ function __omapic_before_paths
     return 0
 end
 
+# categorize / uncategorize: every bare word is a tag name.
+function __omapic_tag_words_sub
+    set -l tokens (commandline -opc)
+    test (count $tokens) -ge 2; and contains -- "$tokens[2]" categorize uncategorize
+end
+
+# category: the sub-verb comes first...
+function __omapic_category_verb
+    set -l tokens (commandline -opc)
+    test (count $tokens) -eq 2; and test "$tokens[2]" = category
+end
+
+# ...then, for rename, color and delete, a category name.
+function __omapic_category_name
+    set -l tokens (commandline -opc)
+    test (count $tokens) -eq 3; and test "$tokens[2]" = category; and contains -- "$tokens[3]" rename color delete
+end
+
 # Names of one kind ($kind: tags, albums or categories) with $prefix in front,
 # each described by its category (or kind) and photo count, within the line's
 # --folder scope.
@@ -594,7 +664,9 @@ function __omapic_names --argument-names kind prefix
         test -n "$f[1]"; or continue
         set -l desc "$f[2] photos"
         test "$f[2]" = 1; and set desc "1 photo"
-        test -n "$f[3]"; and set desc "$f[3], $desc"
+        if test -n "$f[3]"
+            test "$kind" = categories; and set desc "slot $f[3], $desc"; or set desc "$f[3], $desc"
+        end
         printf '%s%s\t%s\n' "$prefix" "$f[1]" "$desc"
     end
 end
@@ -652,6 +724,9 @@ end
 
 complete -c omapic -n __omapic_query_sub -f -a '(__omapic_query_words)'
 complete -c omapic -n __omapic_before_paths -f -a '(__omapic_names tags)'
+complete -c omapic -n __omapic_tag_words_sub -f -a '(__omapic_names tags)'
+complete -c omapic -n __omapic_category_verb -f -a 'create rename color delete'
+complete -c omapic -n __omapic_category_name -f -a '(__omapic_names categories)'
 complete -c omapic -n '__omapic_sub completion' -f -a 'zsh bash fish'
 )fish";
 
@@ -671,7 +746,7 @@ QString fishScript()
     for (const Subcommand &s : kSubcommands) {
         const QString cond = fishQuote(QStringLiteral("__omapic_sub %1").arg(QLatin1String(s.name)));
         // The name lists take no positional argument at all.
-        if (!takesQueryWords(s.command) && !isWrite(s.command) && s.command != Command::Completion)
+        if (!takesQueryWords(s.command) && !isWrite(s.command) && !isTagWords(s.command) && s.command != Command::Completion)
             options.append(QStringLiteral("complete -c omapic -n %1 -f").arg(cond));
         for (const OptionInfo &o : optionsFor(s.command)) {
             QString line = QStringLiteral("complete -c omapic -n %1").arg(cond);
@@ -691,6 +766,8 @@ QString fishScript()
                     line += QStringLiteral(" -x -a '(__omapic_folders)'");
                 else if (takesQueryText(o))
                     line += QStringLiteral(" -x -a '(__omapic_query_words)'");
+                else if (takesCategoryName(o))
+                    line += QStringLiteral(" -x -a '(__omapic_names categories)'");
                 else
                     line += QStringLiteral(" -x");
             }

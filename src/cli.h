@@ -32,6 +32,10 @@
 //   omapic tag   <tag>... --paths <path>... | - [-0] [--dry-run]
 //   omapic tag   <tag>... --query '<query>' [--folder <path>]... [--include-disabled] [--strict] [--dry-run]
 //   omapic untag (the same forms)
+//   omapic categorize   <tag>... --category <name> [--no-create] [--dry-run]
+//   omapic uncategorize <tag>... [--dry-run]
+//   omapic category create <name> [--color <slot>] | rename <name> <new-name>
+//                   | color <name> <slot> | delete <name> [--force]   [--dry-run]
 //   omapic view [scope/sort flags] [--strict] [--fullscreen] '<query>'
 //   omapic slideshow [scope/sort flags] [--interval S] [--shuffle]
 //                    [--shuffle-folders] [--crossfade] [--start-random]
@@ -65,11 +69,12 @@
 // the app to upgrade it, or newer than this build).
 namespace cli {
 
-enum class Command { None, Query, Tags, Albums, Categories, View, Slideshow, Completion, Predicates, Folders, Tag, Untag };
+enum class Command { None, Query, Tags, Albums, Categories, View, Slideshow, Completion, Predicates, Folders, Tag, Untag, Categorize, Uncategorize, Category };
 // How a headless command prints. Plain is one path (query) or one name (tags,
 // albums, categories) per line; Count and Nul are query's, Counts (name, tab,
-// photo count) and Tsv (name, count, then the tag's category or the album's
-// kind, for the completion scripts) are the name lists'; Json (an indented
+// photo count) and Tsv (name, count, then the tag's category, the album's
+// kind or the category's colour slot, for the completion scripts) are the
+// name lists'; Json (an indented
 // array) and Jsonl (one compact object per line) are shared.
 enum class Output { Plain, Count, Json, Jsonl, Nul, Counts, Tsv };
 
@@ -100,6 +105,15 @@ struct Options {
     bool readStdin = false;
     bool nulInput = false;
     bool dryRun = false;
+    bool noCreate = false; // tag, categorize: refuse to create a missing tag or category
+    QString category;      // categorize: --category <name>
+    // category: the sub-verb (create, rename, color, delete), its positional
+    // words after it, the colour slot (--color, or color's second word; -1 when
+    // not given) and --force.
+    QString verb;
+    QStringList words;
+    int colorSlot = -1;
+    bool force = false;
     Output output = Output::Plain;
     bool explain = false;
     // Refuse any reading that depended on the library's names (every oql::Note)
